@@ -1,6 +1,6 @@
 /** Host commerce eligibility, not payment authorization. All inputs are
  * server-owned; never derive a permissive profile from clientInfo alone. */
-export const COMMERCE_POLICY_VERSION = "2026-10-20.1";
+export const COMMERCE_POLICY_VERSION = "2026-12-09.1";
 export const COMMERCE_POLICY_SOURCES = Object.freeze({
   claude:
     "https://support.claude.com/en/articles/13454812-use-interactive-connectors-in-claude",
@@ -28,6 +28,7 @@ export type CommerceProfile =
   | "claude-interactive"
   | "chatgpt-plugin"
   | "cursor-marketplace"
+  | "grok-connector"
   | "direct-mcp"
   | "self-hosted"
   | "unknown";
@@ -93,6 +94,7 @@ const profiles = new Set<string>([
   "claude-interactive",
   "chatgpt-plugin",
   "cursor-marketplace",
+  "grok-connector",
   "direct-mcp",
   "self-hosted",
   "unknown",

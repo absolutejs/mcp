@@ -3,7 +3,11 @@ import {
   registeredMcpProfiles,
   registeredMcpCommerce,
 } from "../src/registeredCommerce";
-import { evaluateCommerce, type CommerceReview } from "../src/commerce";
+import {
+  evaluateCommerce,
+  type CommerceRequirement,
+  type CommerceReview,
+} from "../src/commerce";
 const review: CommerceReview = {
   id: "native",
   profile: "direct-mcp",
@@ -83,4 +87,36 @@ test("host restrictions, unknown callbacks, mixed channels and review revocation
       now,
     ).allowed,
   ).toBe(false);
+});
+test("grok.com connector callbacks need their own deployment review", () => {
+  for (const uri of [
+    "https://grok.com/connectors-oauth-exchange-code/",
+    "https://grok.com/connectors/oauth/callback",
+  ])
+    expect(registeredMcpProfiles([uri])).toEqual(["grok-connector"]);
+  for (const uri of [
+    "http://grok.com/connectors-oauth-exchange-code/",
+    "https://grok.com.attacker.test/connectors-oauth-exchange-code/",
+    "https://attacker.grok.com/connectors-oauth-exchange-code/",
+    "https://user:password@grok.com/connectors-oauth-exchange-code/",
+  ])
+    expect(registeredMcpProfiles([uri])).toEqual(["unknown"]);
+  const paidAccess: CommerceRequirement = {
+    action: "paid_access",
+    categories: ["usage_credits"],
+  };
+  const grok = registeredMcpCommerce({
+    redirectUris: ["https://grok.com/connectors-oauth-exchange-code/"],
+    reviews: [review],
+    capabilities: { externalLinks: true },
+  });
+  expect(evaluateCommerce(paidAccess, grok, now)).toMatchObject({
+    allowed: false,
+    reason: "commerce_review_required",
+  });
+  grok.reviews = [{ ...review, id: "grok", profile: "grok-connector" }];
+  expect(evaluateCommerce(paidAccess, grok, now)).toMatchObject({
+    allowed: true,
+    reviewIds: ["grok"],
+  });
 });
