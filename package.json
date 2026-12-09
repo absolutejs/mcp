@@ -19,7 +19,7 @@
   "dependencies": {
     "@absolutejs/manifest": "^0.9.0",
     "@sinclair/typebox": "^0.34.0",
-    "@absolutejs/billing": "^0.9.0"
+    "@absolutejs/billing": "^0.20.1"
   },
   "license": "BUSL-1.1",
   "absolutejs": {
@@ -106,5 +106,5 @@
     "canary:checkout": "bun canary/checkout.ts"
   },
   "types": "./dist/src/index.d.ts",
-  "version": "0.33.1"
+  "version": "0.33.2"
 }
