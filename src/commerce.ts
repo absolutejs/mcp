@@ -268,3 +268,50 @@ export {
   createBillingReportTools,
   createBillingManagementTool,
 } from "./billingTools";
+
+/** Host commerce rules change; every review is rechecked within this window. */
+export const COMMERCE_REVIEW_INTERVAL_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** When a review must be rechecked: its explicit reviewAfter (or legacy
+ * expiresAt), otherwise reviewedAt plus the standard interval. */
+export const commerceReviewDueAt = (review: CommerceReview) => {
+  const explicit = review.reviewAfter ?? review.expiresAt;
+  if (explicit !== undefined) return Date.parse(explicit);
+
+  return Date.parse(review.reviewedAt) + COMMERCE_REVIEW_INTERVAL_DAYS * DAY_MS;
+};
+
+/** Reviews that are overdue or due within `warnDays`, for CI and deploy gates.
+ * Revoked reviews are skipped; unparseable dates count as overdue. */
+export const commerceReviewsDue = (
+  reviews: readonly CommerceReview[],
+  now = new Date(),
+  warnDays = 14,
+) => {
+  const active = reviews.filter((review) => review.revoked !== true);
+  const due = active.map((review) => ({
+    dueAt: commerceReviewDueAt(review),
+    id: review.id,
+  }));
+  const overdue = due.filter(
+    ({ dueAt }) => !Number.isFinite(dueAt) || dueAt <= now.getTime(),
+  );
+  const dueSoon = due.filter(
+    ({ dueAt }) =>
+      Number.isFinite(dueAt) &&
+      dueAt > now.getTime() &&
+      dueAt <= now.getTime() + warnDays * DAY_MS,
+  );
+
+  return {
+    dueSoon: dueSoon.map(({ dueAt, id }) => ({
+      dueAt: new Date(dueAt).toISOString(),
+      id,
+    })),
+    overdue: overdue.map(({ dueAt, id }) => ({
+      dueAt: Number.isFinite(dueAt) ? new Date(dueAt).toISOString() : "invalid",
+      id,
+    })),
+  };
+};

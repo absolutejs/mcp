@@ -3,7 +3,7 @@
 **Current review: [December 9, 2026](reviews/service-access-2026-12-09.md).** Previous: [October 20, 2026](reviews/service-access-2026-10-20.md).
 Review due dates (including legacy `expiresAt`) are advisory for all callers.
 Use `reviewAfter` for reminders, monitor `reviewDueIds` in call audit metadata,
-and set `revoked: true` to withdraw a grant. Historical expiry language below
+and set `revoked: true` to withdraw a grant. Recheck every review within `COMMERCE_REVIEW_INTERVAL_DAYS` (90); `commerceReviewsDue` lists overdue and soon-due reviews for deploy gates, and this repository's `Commerce review age` workflow fails on push and weekly once the latest `docs/reviews/service-access-*.md` is older than that. Historical expiry language below
 is superseded by this rule; token, quote and action-approval expiries remain.
 
 Reviewed: **2026-09-10**. Owner: `@absolutejs/mcp`, with shared services in the AbsoluteJS ecosystem. Status: **host-eligibility foundation implemented; remaining commerce architecture is a design, not a certification**.
