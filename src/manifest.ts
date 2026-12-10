@@ -1,5 +1,5 @@
 import { defineManifest } from "@absolutejs/manifest";
-import { Type } from "@sinclair/typebox";
+import { Type } from "typebox";
 import type { McpServerConfig } from "./types";
 
 /* Serializable subset of McpServerConfig: endpoint identity and discovery
