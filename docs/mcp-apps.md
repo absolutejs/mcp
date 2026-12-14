@@ -164,3 +164,18 @@ An adapter may return `canConfirm: false` for an individual action even when it
 implements confirmation for other kinds. The factory preserves that restriction
 and still enforces the adapter's general capability and explicit prepaid budget.
 The adapter must independently reject disabled kinds at confirmation time.
+
+### Diagnose missing views
+
+Use the optional `onAppEvent` hook to correlate initialization, each authorized
+discovery page and UI resource reads by session. Compare client-advertised MIME
+support, host policy, server configuration and negotiated capability separately.
+A stateless initialization may have no session ID. Treat client names as untrusted.
+Store only approved identifiers and apply a retention policy. The hook runs inline,
+so keep it fast. Exceptions are logged without changing the response.
+
+For resolved tools, `onCall` includes `presentation` with the binding, registration
+and session capability. A binding alone does not show that the client discovered
+it. A served App resource means the server prepared the response. Clients may
+cache it, fail to display it or display their own UI. Neither hook observes host
+rendering, conversation text or interactions that stay inside the host.

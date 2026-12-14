@@ -359,3 +359,91 @@ test("VS Code builds with the mount fix keep Apps and the override still opts in
   ).result.tools;
   expect(tools[0]._meta).toBeUndefined();
 });
+
+test("App evidence separates disabled servers, text hosts and blocked hosts", async () => {
+  for (const [enabled, advertised, blocked] of [
+    [false, true, false],
+    [true, false, false],
+    [true, true, true],
+  ] as const) {
+    const server = config();
+    if (!enabled) delete server.apps;
+    const events: unknown[] = [];
+    server.onAppEvent = (record) => {
+      events.push(record);
+    };
+    const handler = createMcpHandler(server);
+    await handler(
+      rpc("initialize", {
+        ...initialize(advertised ? [MCP_APP_MIME] : []),
+        clientInfo: {
+          name: blocked ? "Visual Studio Code" : "Claude",
+          version: "1.135.0",
+        },
+      }),
+    );
+    expect(events[0]).toMatchObject({
+      appsEnabled: enabled,
+      event: {
+        clientAdvertisedUi: advertised,
+        hostBlocked: blocked,
+        negotiated: false,
+      },
+    });
+  }
+});
+test("App evidence follows authorized discovery pages, reads and dispatch without copying client payloads", async () => {
+  const server = config(),
+    events: unknown[] = [],
+    calls: unknown[] = [];
+  const original = server.tools;
+  server.tools = async (ctx) => {
+    const { report } = await original(ctx);
+    return {
+      report: report!,
+      secret: { ...report!, scope: "admin" },
+      plain: { ...report!, ui: undefined },
+    };
+  };
+  server.listPageSize = 1;
+  server.onAppEvent = (r) => {
+    events.push(r);
+  };
+  server.onCall = (r) => {
+    calls.push(r.presentation);
+  };
+  const handler = createMcpHandler(server);
+  const init = await handler(rpc("initialize", initialize([MCP_APP_MIME])));
+  const session = init!.headers.get("mcp-session-id")!;
+  const run = async (method: string, params = {}) =>
+    await (await handler(rpc(method, params, session)))!.json();
+  const first = await run("tools/list");
+  await run("tools/list", { cursor: first.result.nextCursor });
+  await run("resources/list");
+  await run("resources/read", { uri });
+  await run("resources/read", { uri: uri + "?private_canary" });
+  for (const name of ["report", "plain"])
+    await run("tools/call", { name, arguments: {} });
+  expect(events).toMatchObject([
+    { sessionId: session, caller: "alice", event: { negotiated: true } },
+    { event: { count: 1, more: true } },
+    { event: { count: 1, more: false } },
+    { event: { views: [uri] } },
+    { event: { served: true, resourceUri: uri } },
+    { event: { served: false, resourceUri: null } },
+  ]);
+  expect(JSON.stringify(events)).toContain('"name":"report"');
+  expect(JSON.stringify(events)).not.toMatch(
+    /secret|private_canary|Offline report/,
+  );
+  expect(calls).toMatchObject([
+    { negotiated: true, resourceUri: uri, resourceRegistered: true },
+    { negotiated: true, resourceUri: null, resourceRegistered: false },
+  ]);
+  server.onAppEvent = () => {
+    throw Error("offline");
+  };
+  expect((await run("resources/read", { uri })).result.contents[0].uri).toBe(
+    uri,
+  );
+});

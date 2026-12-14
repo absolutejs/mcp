@@ -320,7 +320,54 @@ export type McpServerInfo = {
   version: string;
 };
 
+/** Server observations only. A listed or served App does not prove a client mounted it. */
+export type McpAppEvent =
+  | {
+      method: "initialize";
+      protocolVersion: string;
+      clientName: string | null;
+      clientAdvertisedUi: boolean;
+      hostBlocked: boolean;
+      negotiated: boolean;
+    }
+  | {
+      method: "tools/list";
+      count: number;
+      more: boolean;
+      views: { name: string; resourceUri: string }[];
+      negotiated: boolean;
+    }
+  | {
+      method: "resources/list";
+      count: number;
+      more: boolean;
+      views: string[];
+      negotiated: boolean;
+    }
+  | {
+      method: "resources/read";
+      resourceUri: string | null;
+      alias: boolean;
+      negotiated: boolean;
+      served: boolean;
+    };
+
+export type McpAppPresentation = {
+  appsEnabled: boolean;
+  negotiated: boolean;
+  resourceUri: string | null;
+  resourceRegistered: boolean;
+};
+
 export type McpServerConfig<Caller> = {
+  /** Optional, best-effort discovery evidence. Treat the reported client name
+   * as untrusted. No request bodies or arbitrary requested URIs are forwarded. */
+  onAppEvent?: (record: {
+    caller: Caller;
+    sessionId: string | null;
+    appsEnabled: boolean;
+    event: McpAppEvent;
+  }) => Promise<void> | void;
   /** Optional MCP Apps resources. Capability persistence requires a shared session store on multi-instance deployments. */
   apps?: McpAppsConfig;
   /** Resolve trusted deployment policy afresh for discovery and execution.
@@ -389,6 +436,8 @@ export type McpServerConfig<Caller> = {
    *  streamed/deferred calls report once when execution finishes. Hook failures
    *  are logged without replacing an executed result. */
   onCall?: (record: {
+    /** Tool UI binding at dispatch. Absent when rejected before tool resolution. */
+    presentation?: McpAppPresentation;
     /** Normalized tool result or JSON-RPC error. Hosts own redaction and retention. */
     result: unknown;
     outcome: "completed" | "failed" | "rejected";

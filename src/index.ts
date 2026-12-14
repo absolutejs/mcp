@@ -88,6 +88,8 @@ export type {
   McpFormElicitationRequest,
   McpSessionStore,
   McpAuthResult,
+  McpAppEvent,
+  McpAppPresentation,
   McpCallGate,
   McpCallMeta,
   McpContent,

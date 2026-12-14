@@ -5,6 +5,19 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "Expose optional App negotiation, discovery, resource delivery and per-tool binding evidence to diagnose missing UI.",
+					"symbols": [
+						"McpServerConfig"
+					]
+				}
+			],
+			"date": "2026-12-14",
+			"version": "0.34.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
 					"migration": {
 						"instruction": "Upgrade @absolutejs/agency to 0.8.0 alongside this release (and drizzle-orm/drizzle-kit to 1.0.0-rc.6 if the app uses agency's Drizzle stores).",

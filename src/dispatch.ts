@@ -21,6 +21,8 @@ import {
 } from "./jsonrpc";
 import type { SessionRegistry } from "./sessions";
 import type {
+  McpAppEvent,
+  McpAppPresentation,
   McpCallMeta,
   McpElicitResult,
   McpServerConfig,
@@ -146,6 +148,25 @@ const clientElicitation = (params: unknown) => {
   };
 };
 
+const observeApp = async <Caller>(
+  config: McpServerConfig<Caller>,
+  caller: Caller,
+  sessionId: string | null,
+  event: McpAppEvent,
+) => {
+  try {
+    await config.onAppEvent?.({
+      caller,
+      sessionId,
+      appsEnabled: Boolean(config.apps),
+      event,
+    });
+  } catch {
+    // Discovery must still work if the observer is unavailable.
+    console.error("[mcp] app observation failed", { method: event.method });
+  }
+};
+
 const initialize = async <Caller>(
   config: McpServerConfig<Caller>,
   id: JsonRpcId,
@@ -190,19 +211,35 @@ const initialize = async <Caller>(
     serverInfo: config.serverInfo,
   });
 
-  // A session exists for ONE reason: to let the client's answer to an
-  // elicitation find the call that is waiting for it. No elicitation, no
-  // session, no state.
-  if ((!config.elicitation?.enabled && !config.apps) || !context.sessions)
-    return response;
-  const elicitation = clientElicitation(params);
-  const sessionId = await context.sessions.create(
-    elicitation.form || elicitation.url,
-    elicitation.url,
-    Boolean(config.apps) && clientSupportsMcpApps(params, config.apps),
-  );
-  response.headers.set("Mcp-Session-Id", sessionId);
-
+  const allowed = clientSupportsMcpApps(params, config.apps);
+  let sessionId: string | null = null;
+  if ((config.elicitation?.enabled || config.apps) && context.sessions) {
+    const elicitation = clientElicitation(params);
+    sessionId = await context.sessions.create(
+      elicitation.form || elicitation.url,
+      elicitation.url,
+      Boolean(config.apps) && allowed,
+    );
+    response.headers.set("Mcp-Session-Id", sessionId);
+  }
+  if (config.onAppEvent) {
+    const info =
+      isRecord(params) && isRecord(params.clientInfo)
+        ? params.clientInfo
+        : null;
+    const advertised = clientSupportsMcpApps(params, {
+      allowKnownBrokenHosts: true,
+    });
+    await observeApp(config, caller, sessionId, {
+      method: "initialize",
+      protocolVersion,
+      clientName:
+        typeof info?.name === "string" ? info.name.slice(0, 80) : null,
+      clientAdvertisedUi: advertised,
+      hostBlocked: advertised && !allowed,
+      negotiated: Boolean(sessionId && config.apps && allowed),
+    });
+  }
   return response;
 };
 
@@ -233,6 +270,7 @@ const toolsList = async <Caller>(
   params: unknown,
   protocolVersion?: string,
   canRenderUi = false,
+  sessionId: string | null = null,
 ) => {
   const tools = await config.tools({ caller, meta: {} });
   const eligible = await Promise.all(
@@ -282,6 +320,18 @@ const toolsList = async <Caller>(
     config.listPageSize ?? DEFAULT_LIST_PAGE_SIZE,
   );
 
+  if (config.onAppEvent)
+    await observeApp(config, caller, sessionId, {
+      method: "tools/list",
+      count: items.length,
+      more: nextCursor !== undefined,
+      negotiated: canRenderUi,
+      views: items.flatMap((item) =>
+        item._meta
+          ? [{ name: item.name, resourceUri: item._meta.ui.resourceUri }]
+          : [],
+      ),
+    });
   return rpcResult(id, {
     tools: items,
     ...(nextCursor === undefined ? {} : { nextCursor }),
@@ -313,6 +363,7 @@ type AuditedCallMeta = McpCallMeta & {
   traceId: string;
   startedAt: number;
   sessionId: string | null;
+  presentation?: McpAppPresentation;
   auditRecorded?: boolean;
   auditDeferred?: boolean;
 };
@@ -332,6 +383,7 @@ const emitToolAudit = async <Caller>(
   if (!config.onCall) return;
   try {
     await config.onCall({
+      ...(meta.presentation ? { presentation: meta.presentation } : {}),
       args,
       caller,
       meta,
@@ -602,6 +654,7 @@ const toolsCall = async <Caller>(
   id: JsonRpcId,
   params: unknown,
   context: McpDispatchContext,
+  negotiated: boolean,
 ) => {
   const meta: AuditedCallMeta = {
     traceId: crypto.randomUUID(),
@@ -646,6 +699,7 @@ const toolsCall = async <Caller>(
           params,
           context,
           meta,
+          negotiated,
         );
       } catch (error) {
         response = rpcError(
@@ -682,6 +736,7 @@ const toolsCallInner = async <Caller>(
   params: unknown,
   context: McpDispatchContext,
   meta: AuditedCallMeta,
+  negotiated: boolean,
 ) => {
   if (!isRecord(params) || typeof params.name !== "string") {
     return rpcError(id, JSONRPC_INVALID_PARAMS, "tools/call needs a name");
@@ -704,6 +759,14 @@ const toolsCallInner = async <Caller>(
     return rpcError(id, JSONRPC_INVALID_PARAMS, `Unknown tool: ${name}`);
   }
 
+  meta.presentation = {
+    appsEnabled: Boolean(config.apps),
+    negotiated,
+    resourceUri: tool.ui?.resourceUri ?? null,
+    resourceRegistered: Boolean(
+      tool.ui && config.apps?.resources[tool.ui.resourceUri],
+    ),
+  };
   const tasks = config.tasks;
   const nativeTasks = context.protocolVersion === MCP_LATEST_PROTOCOL_VERSION;
   const requestedTaskParams = isRecord(params.task) ? params.task : undefined;
@@ -1101,6 +1164,7 @@ const resourcesList = async <Caller>(
   id: JsonRpcId,
   params: unknown,
   scopes: string[],
+  sessionId: string | null,
   canRenderUi: boolean,
 ) => {
   const ordinary = config.resources
@@ -1119,6 +1183,16 @@ const resourcesList = async <Caller>(
     decodeCursor(params),
     config.listPageSize ?? DEFAULT_LIST_PAGE_SIZE,
   );
+  if (config.onAppEvent)
+    await observeApp(config, caller, sessionId, {
+      method: "resources/list",
+      count: items.length,
+      more: nextCursor !== undefined,
+      negotiated: canRenderUi,
+      views: items
+        .filter((item) => apps.some((app) => app.uri === item.uri))
+        .map((item) => item.uri),
+    });
   return rpcResult(id, {
     resources: items,
     ...(nextCursor === undefined ? {} : { nextCursor }),
@@ -1130,11 +1204,21 @@ const resourcesRead = async <Caller>(
   id: JsonRpcId,
   params: unknown,
   scopes: string[],
+  sessionId: string | null,
   canRenderUi: boolean,
 ) => {
   if (!isRecord(params) || typeof params.uri !== "string")
     return rpcError(id, JSONRPC_INVALID_PARAMS, "resources/read needs a uri");
   const uri = params.uri;
+  if (uri.startsWith("ui://") && !config.apps && config.onAppEvent) {
+    await observeApp(config, caller, sessionId, {
+      method: "resources/read",
+      resourceUri: null,
+      alias: false,
+      negotiated: false,
+      served: false,
+    });
+  }
   if (uri.startsWith("ui://") && config.apps) {
     const contents = await visibleAppResources(
       config,
@@ -1144,6 +1228,14 @@ const resourcesRead = async <Caller>(
     );
     const target = config.apps.resourceAliases?.[uri] ?? uri;
     const resource = contents.find((resource) => resource.uri === target);
+    if (config.onAppEvent)
+      await observeApp(config, caller, sessionId, {
+        method: "resources/read",
+        resourceUri: resource?.uri ?? null,
+        alias: Boolean(resource && target !== uri),
+        negotiated: canRenderUi,
+        served: Boolean(resource),
+      });
     return resource
       ? rpcResult(id, { contents: [{ ...resource, uri }] })
       : rpcError(id, JSONRPC_INVALID_PARAMS, `Unknown resource: ${uri}`);
@@ -1249,13 +1341,22 @@ export const dispatchMcp = async <Caller>(
       params,
       protocolVersion,
       canRenderUi,
+      context.sessionId ?? null,
     );
   }
   if (method === "tools/call") {
-    return toolsCall(config, caller, scopes, id, params, {
-      ...context,
-      protocolVersion,
-    });
+    return toolsCall(
+      config,
+      caller,
+      scopes,
+      id,
+      params,
+      {
+        ...context,
+        protocolVersion,
+      },
+      canRenderUi,
+    );
   }
   if (method === "tasks/get")
     return tasksGet(
@@ -1291,10 +1392,26 @@ export const dispatchMcp = async <Caller>(
   if (method === "prompts/list") return promptsList(config, id, params);
   if (method === "prompts/get") return promptsGet(config, caller, id, params);
   if (method === "resources/list") {
-    return resourcesList(config, caller, id, params, scopes, canRenderUi);
+    return resourcesList(
+      config,
+      caller,
+      id,
+      params,
+      scopes,
+      context.sessionId ?? null,
+      canRenderUi,
+    );
   }
   if (method === "resources/read") {
-    return resourcesRead(config, caller, id, params, scopes, canRenderUi);
+    return resourcesRead(
+      config,
+      caller,
+      id,
+      params,
+      scopes,
+      context.sessionId ?? null,
+      canRenderUi,
+    );
   }
 
   return rpcError(id, JSONRPC_METHOD_NOT_FOUND, `Unknown method: ${method}`);
