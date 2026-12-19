@@ -4,6 +4,11 @@
 // Cloudflare Workers, or Elysia unchanged.
 
 import { dispatchMcp, MCP_LATEST_PROTOCOL_VERSION } from "./dispatch";
+import {
+  recordMcpFailure,
+  recordMcpSuccess,
+  watchMcpOperation,
+} from "./healthLog";
 import { createSessionRegistry, type SessionRegistry } from "./sessions";
 import {
   HTTP_METHOD_NOT_ALLOWED,
@@ -69,6 +74,23 @@ export const metadataResponse = <Caller>(config: McpServerConfig<Caller>) =>
     { headers: JSON_HEADERS },
   );
 
+/** Run the host's `authorize`, recording whether it ran at all and, when a
+ *  token was presented, whether it was accepted. A request without one is how
+ *  every client discovers it must sign in, so it says nothing. */
+const authorizeRequest = async <Caller>(
+  config: McpServerConfig<Caller>,
+  request: Request,
+) => {
+  const auth = await watchMcpOperation("authorization", "authorize", () =>
+    config.authorize(request),
+  );
+  if (auth.ok) recordMcpSuccess("authorization", "tokens");
+  else if (request.headers.has("authorization"))
+    recordMcpFailure("authorization", "tokens", "refused");
+
+  return auth;
+};
+
 /** Run one POST: authorize → validate the (already-decoded) body → dispatch.
  *  The body is passed in because Elysia pre-parses it while a raw handler must
  *  parse it itself; both funnel through here so the logic lives in one place. */
@@ -77,7 +99,7 @@ export const runMcpPost = async <Caller>(
   request: Request,
   body: unknown,
 ): Promise<Response> => {
-  const auth = await config.authorize(request);
+  const auth = await authorizeRequest(config, request);
   if (!auth.ok) {
     return unauthorized(
       `${config.issuer}${metadataPathFor(config.path)}`,
@@ -118,8 +140,11 @@ export const runMcpPost = async <Caller>(
   // shared store, one that expired). 404 tells the client to re-initialize,
   // which the spec requires it to handle.
   if (sessions && sessionId && !(await sessions.get(sessionId))) {
+    recordMcpFailure("routing", "sessions", "unknown");
     return new Response(null, { status: HTTP_NOT_FOUND });
   }
+
+  if (sessions && sessionId) recordMcpSuccess("routing", "sessions");
 
   return dispatchMcp(config, auth.caller, auth.scopes ?? [], body, {
     protocolVersion,
@@ -137,7 +162,7 @@ export const runMcpDelete = async <Caller>(
   request: Request,
 ) => {
   // A session ID is protocol state, never a credential.
-  const auth = await config.authorize(request);
+  const auth = await authorizeRequest(config, request);
   if (!auth.ok) {
     return unauthorized(
       `${config.issuer}${metadataPathFor(config.path)}`,

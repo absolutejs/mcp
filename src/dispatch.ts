@@ -7,7 +7,16 @@ import { evaluateCommerce, type CommerceDecision } from "./commerce";
 
 import { createCoazActionInput } from "@absolutejs/agency/authzen";
 
+import { McpFundingRequiredError } from "./backgroundWork";
 import { isRecord } from "./guards";
+import {
+  beginMcpToolCall,
+  mcpErrorKind,
+  recordMcpFailure,
+  recordMcpSuccess,
+  watchMcpOperation,
+  watchMcpTaskStore,
+} from "./healthLog";
 import {
   JSONRPC_INTERNAL_ERROR,
   JSONRPC_INVALID_PARAMS,
@@ -155,12 +164,14 @@ const observeApp = async <Caller>(
   event: McpAppEvent,
 ) => {
   try {
-    await config.onAppEvent?.({
-      caller,
-      sessionId,
-      appsEnabled: Boolean(config.apps),
-      event,
-    });
+    await watchMcpOperation("audit", "onAppEvent", () =>
+      config.onAppEvent?.({
+        caller,
+        sessionId,
+        appsEnabled: Boolean(config.apps),
+        event,
+      }),
+    );
   } catch {
     // Discovery must still work if the observer is unavailable.
     console.error("[mcp] app observation failed", { method: event.method });
@@ -251,10 +262,14 @@ const commerceDecision = async <Caller>(
 ): Promise<CommerceDecision | undefined> => {
   if (tool.commerce === undefined) return undefined;
   try {
+    const { commerce } = config;
+
     return evaluateCommerce(
       tool.commerce,
-      config.commerce
-        ? await config.commerce({ caller, name })
+      commerce
+        ? await watchMcpOperation("commerce", "eligibility", () =>
+            commerce({ caller, name }),
+          )
         : { profiles: [] },
     );
   } catch {
@@ -382,20 +397,22 @@ const emitToolAudit = async <Caller>(
   meta.auditRecorded = true;
   if (!config.onCall) return;
   try {
-    await config.onCall({
-      ...(meta.presentation ? { presentation: meta.presentation } : {}),
-      args,
-      caller,
-      meta,
-      name,
-      ok: outcome === "completed",
-      result: isRecord(payload) ? (payload.result ?? payload.error) : payload,
-      outcome,
-      requestId: id,
-      traceId: meta.traceId,
-      sessionId: meta.sessionId,
-      durationMs: Math.max(0, Date.now() - meta.startedAt),
-    });
+    await watchMcpOperation("audit", "onCall", () =>
+      config.onCall?.({
+        ...(meta.presentation ? { presentation: meta.presentation } : {}),
+        args,
+        caller,
+        meta,
+        name,
+        ok: outcome === "completed",
+        result: isRecord(payload) ? (payload.result ?? payload.error) : payload,
+        outcome,
+        requestId: id,
+        traceId: meta.traceId,
+        sessionId: meta.sessionId,
+        durationMs: Math.max(0, Date.now() - meta.startedAt),
+      }),
+    );
   } catch {
     console.error("[mcp] audit persistence failed", {
       traceId: meta.traceId,
@@ -415,9 +432,12 @@ const runTool = async <Caller>(
   meta: AuditedCallMeta,
   tool: McpTool,
   context: McpToolCallContext,
+  background = false,
 ) => {
   let ok = false;
   let payload: unknown;
+  // A background task may run for as long as it likes; a plain call may not.
+  const finished = background ? undefined : beginMcpToolCall(name);
   try {
     const invoke = async () => {
       const eligibility = await commerceDecision(config, caller, name, tool);
@@ -436,7 +456,11 @@ const runTool = async <Caller>(
             ...eligibility,
           },
         };
-      return normalizeResult(await tool.handler(args, context));
+      const returned = normalizeResult(await tool.handler(args, context));
+      // An `isError` result is a tool that works and said no.
+      recordMcpSuccess("tools", name);
+
+      return returned;
     };
     let result: McpToolResult;
     const eligibility = await commerceDecision(config, caller, name, tool);
@@ -532,6 +556,9 @@ const runTool = async <Caller>(
     ok = result.isError !== true;
     payload = { id, jsonrpc: "2.0", result };
   } catch (error) {
+    // Being out of credits is the caller's situation, not a broken tool.
+    if (!(error instanceof McpFundingRequiredError))
+      recordMcpFailure("tools", name, mcpErrorKind(error));
     const detail = error instanceof Error ? error.message : "unknown error";
     payload = {
       id,
@@ -542,6 +569,7 @@ const runTool = async <Caller>(
       },
     };
   }
+  finished?.();
   await emitToolAudit(
     config,
     caller,
@@ -680,17 +708,20 @@ const toolsCall = async <Caller>(
     async () => {
       let response: Response;
       try {
-        if (config.onCallStart)
-          await config.onCallStart({
-            args: isRecord(params) ? (params.arguments ?? {}) : {},
-            caller,
-            meta,
-            name,
-            requestId: id,
-            traceId: meta.traceId,
-            sessionId: meta.sessionId,
-            startedAt: meta.startedAt,
-          });
+        const { onCallStart } = config;
+        if (onCallStart)
+          await watchMcpOperation("audit", "onCallStart", () =>
+            onCallStart({
+              args: isRecord(params) ? (params.arguments ?? {}) : {},
+              caller,
+              meta,
+              name,
+              requestId: id,
+              traceId: meta.traceId,
+              sessionId: meta.sessionId,
+              startedAt: meta.startedAt,
+            }),
+          );
         response = await toolsCallInner(
           config,
           caller,
@@ -701,7 +732,9 @@ const toolsCall = async <Caller>(
           meta,
           negotiated,
         );
+        recordMcpSuccess("requests", "tools/call");
       } catch (error) {
+        recordMcpFailure("requests", "tools/call", mcpErrorKind(error));
         response = rpcError(
           id,
           JSONRPC_INTERNAL_ERROR,
@@ -823,27 +856,46 @@ const toolsCallInner = async <Caller>(
       taskId: crypto.randomUUID(),
       ttlMs: tasks.ttlMs ?? requestedTtl ?? null,
     };
-    await tasks.store.save(task);
+    const taskStore = watchMcpTaskStore(tasks.store);
+    await taskStore.save(task);
     meta.auditDeferred = true;
     setTimeout(() => {
-      void runTool(config, caller, scopes, id, name, args, meta, tool, noElicit)
+      void runTool(
+        config,
+        caller,
+        scopes,
+        id,
+        name,
+        args,
+        meta,
+        tool,
+        noElicit,
+        true,
+      )
         .then(async (payload) => {
           const result =
             isRecord(payload) && isRecord(payload.result)
               ? payload.result
               : { content: [], isError: true };
-          await tasks.store.update(task.taskId, {
+          await taskStore.update(task.taskId, {
             result,
             status: result.isError === true ? "failed" : "completed",
           });
         })
         .catch(async (error) => {
-          await tasks.store.update(task.taskId, {
+          await taskStore.update(task.taskId, {
             error: {
               code: JSONRPC_INTERNAL_ERROR,
               message: error instanceof Error ? error.message : "Task failed",
             },
             status: "failed",
+          });
+        })
+        .catch(() => {
+          // Nobody awaits this: an unreachable store must not crash the host.
+          console.error("[mcp] task result could not be saved", {
+            taskId: task.taskId,
+            traceId: meta.traceId,
           });
         });
     }, 0);
@@ -921,7 +973,7 @@ const authorizedTask = async <Caller>(
   ) {
     return null;
   }
-  const task = await config.tasks.store.get(params.taskId);
+  const task = await watchMcpTaskStore(config.tasks.store).get(params.taskId);
   if (task === null) return null;
   const authorizationKey = await config.tasks.authorizationKey(caller);
 
@@ -1021,10 +1073,13 @@ const tasksList = async <Caller>(
     }
   }
   const pageSize = Math.min(100, Math.max(1, config.tasks.listPageSize ?? 50));
-  const fetched = await config.tasks.store.list(authorizationKey, {
-    limit: pageSize + 1,
-    offset,
-  });
+  const fetched = await watchMcpTaskStore(config.tasks.store).list(
+    authorizationKey,
+    {
+      limit: pageSize + 1,
+      offset,
+    },
+  );
   const items = fetched.slice(0, pageSize);
   const nextCursor =
     fetched.length > pageSize ? encodeCursor(offset + pageSize) : undefined;
@@ -1070,8 +1125,9 @@ const tasksCancel = async <Caller>(
   if (["cancelled", "completed", "failed"].includes(task.status)) {
     return rpcError(id, JSONRPC_INVALID_PARAMS, "Task is already terminal");
   }
-  await config.tasks?.store.cancel(task.taskId);
-  const cancelled = await config.tasks?.store.get(task.taskId);
+  const store = config.tasks && watchMcpTaskStore(config.tasks.store);
+  await store?.cancel(task.taskId);
+  const cancelled = await store?.get(task.taskId);
   return rpcResult(
     id,
     native && cancelled !== null && cancelled !== undefined
@@ -1288,7 +1344,54 @@ const elicitAnswer = async (
   return notificationAck();
 };
 
+/** The methods worth watching. A caller can send any string as a method, so
+ *  nothing outside this list is recorded. `tools/call` records itself: it
+ *  answers a failed dispatch instead of throwing. */
+const WATCHED_METHODS = new Set([
+  "initialize",
+  "prompts/get",
+  "prompts/list",
+  "resources/list",
+  "resources/read",
+  "tasks/cancel",
+  "tasks/get",
+  "tasks/list",
+  "tasks/result",
+  "tasks/update",
+  "tools/list",
+]);
+
 export const dispatchMcp = async <Caller>(
+  config: McpServerConfig<Caller>,
+  caller: Caller,
+  scopes: string[],
+  message: unknown,
+  context: McpDispatchContext = {},
+): Promise<Response> => {
+  const method =
+    isRecord(message) && "id" in message && typeof message.method === "string"
+      ? message.method
+      : "";
+  if (!WATCHED_METHODS.has(method))
+    return await routeMessage(config, caller, scopes, message, context);
+  try {
+    const response = await routeMessage(
+      config,
+      caller,
+      scopes,
+      message,
+      context,
+    );
+    recordMcpSuccess("requests", method);
+
+    return response;
+  } catch (error) {
+    recordMcpFailure("requests", method, mcpErrorKind(error));
+    throw error;
+  }
+};
+
+const routeMessage = async <Caller>(
   config: McpServerConfig<Caller>,
   caller: Caller,
   scopes: string[],

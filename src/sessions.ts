@@ -24,6 +24,12 @@
 // Supply neither and you get the in-memory single-instance behaviour, which is
 // correct and enough for most servers. Supply both and elicitation is safe
 // behind a load balancer with no sticky routing.
+import {
+  recordDeafMcpBus,
+  recordMcpFailure,
+  recordMcpSuccess,
+  watchMcpOperation,
+} from "./healthLog";
 import type {
   McpElicitAnswer,
   McpElicitBus,
@@ -111,6 +117,7 @@ export const createSessionRegistry = (options?: {
   const pending = new Map<string, Pending>();
 
   let unsubscribe: void | (() => void | Promise<void>);
+  let forgetDeafBus: (() => void) | undefined;
 
   /** Hand an answer to the call waiting for it, if that call is ours. */
   const resolveLocal = (answer: McpElicitAnswer) => {
@@ -129,15 +136,21 @@ export const createSessionRegistry = (options?: {
         options.bus.subscribe((answer) => {
           resolveLocal(answer);
         }),
-      ).then((stop) => {
-        unsubscribe = stop;
-      })
+      )
+        .then((stop) => {
+          unsubscribe = stop;
+        })
+        .catch((error: unknown) => {
+          forgetDeafBus = recordDeafMcpBus(error);
+          throw error;
+        })
     : Promise.resolve();
 
   return {
     ready,
 
     close: async () => {
+      forgetDeafBus?.();
       await ready;
       await unsubscribe?.();
       pending.forEach(({ resolve, timer }) => {
@@ -153,17 +166,21 @@ export const createSessionRegistry = (options?: {
       canRenderUi = false,
     ) => {
       await ready;
-      return await store.create({ canElicit, canElicitUrl, canRenderUi });
+      return await watchMcpOperation("sessions", "create", () =>
+        store.create({ canElicit, canElicitUrl, canRenderUi }),
+      );
     },
 
     drop: async (id: string) => {
       await ready;
-      await store.drop(id);
+      await watchMcpOperation("sessions", "drop", () => store.drop(id));
     },
 
     get: async (id: string | null) => {
       await ready;
-      return id ? await store.get(id) : null;
+      return id
+        ? await watchMcpOperation("sessions", "read", () => store.get(id))
+        : null;
     },
 
     /** The client answered. If the call that asked is running HERE, resolve it.
@@ -171,8 +188,18 @@ export const createSessionRegistry = (options?: {
      *  the answer must find the promise, and the promise cannot move. */
     resolveElicit: async (answer: McpElicitAnswer) => {
       await ready;
-      if (resolveLocal(answer)) return true;
-      await options?.bus?.publish(answer);
+      if (resolveLocal(answer)) {
+        recordMcpSuccess("routing", "answers");
+
+        return true;
+      }
+      const bus = options?.bus;
+      if (bus)
+        await watchMcpOperation("sessions", "publish", () =>
+          bus.publish(answer),
+        );
+      // No bus to carry it: the question was asked on an instance we can't reach.
+      else recordMcpFailure("routing", "answers", "unplaced");
 
       return false;
     },
