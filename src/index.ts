@@ -191,3 +191,4 @@ export {
 } from "./registeredCommerce";
 
 export type { McpCallIdentity } from "./types";
+export { mcpToolErrorText } from "./toolError";

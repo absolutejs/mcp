@@ -5,6 +5,19 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Extract readable error text from tool results, nested JSON and protocol errors without dumping raw envelopes.",
+					"symbols": [
+						"mcpToolErrorText"
+					]
+				}
+			],
+			"date": "2026-12-19",
+			"version": "0.35.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Expose optional App negotiation, discovery, resource delivery and per-tool binding evidence to diagnose missing UI.",
 					"symbols": [
