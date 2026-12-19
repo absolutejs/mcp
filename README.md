@@ -419,6 +419,46 @@ reports success. Metadata fetches require HTTPS, reject redirects, enforce byte
 limits, verify issuer/resource identity, and use the injected fetch so production
 deployments can route discovery through `@absolutejs/egress`.
 
+## Health checks
+
+`@absolutejs/mcp/health` gives `@absolutejs/health` this package's own checks,
+described so a status page can import them from `/readyz/describe`. Nothing to
+wire: everything is recorded as it happens, per process.
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createMcpHealthChecks } from "@absolutejs/mcp/health";
+
+const checker = createHealthChecker({
+  checks: createMcpHealthChecks({ group: "AI apps" }),
+});
+```
+
+Quiet is never broken: a server nobody has connected to passes.
+
+| Check                | Audience | Impact         | Fails when                                                                                                                            |
+| -------------------- | -------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `mcp_requests`       | public   | major outage   | `initialize`, `tools/list` or `tools/call` throws before a tool runs, 3 in a row. Other methods only warn                             |
+| `mcp_sign_in`        | public   | major outage   | `authorize` throws 3 in a row. 10 refused tokens in a row only warn; requests without a token are ignored                             |
+| `mcp_tools`          | public   | partial outage | nothing but failing tool calls, across at least 2 tools                                                                               |
+| `mcp_tool_errors`    | team     | degraded       | one tool throws every time: 3 in a row if it can't reach a dependency, 9 for ordinary errors. A call running 10 min warns             |
+| `mcp_sessions`       | team     | major outage   | the session store refuses, or the answer bus couldn't subscribe. Unknown sessions (instances not sharing a store) warn                |
+| `mcp_tasks`          | team     | partial outage | the task store refuses the same operation 3 in a row                                                                                  |
+| `mcp_audit`          | team     | degraded       | `onCall`, `onCallStart` or `onAppEvent` throws 3 in a row                                                                             |
+| `mcp_commerce`       | team     | degraded       | the `commerce` policy lookup throws 3 in a row, which hides paid tools                                                                |
+| `mcp_remote_servers` | team     | degraded       | a server used through `createMcpClient` answered before and now fails 3 in a row. Refused accounts and servers that never worked warn |
+| `mcp_remote_sign_in` | team     | degraded       | OAuth with a server that worked before fails 3 in a row, or its tokens can't be loaded or saved                                       |
+
+A tool that answers `isError`, or stops because the caller is out of credits,
+is working. Messages name tools and operations, never arguments, results, tokens
+or a tool's error text. Remote hosts are left out unless you set
+`nameRemoteServers`, since `/readyz` is often public.
+
+Options: `windowMs` (5 min), `failAfter` (3), `stuckAfterMs` (10 min), `graceMs`
+(for 2 min after start a failing check passes with `observed.wouldBe`),
+`nameRemoteServers`, `exclude`, and `describe` to change any check's title,
+impact, audience, group or summary.
+
 ## License
 
 Business Source License 1.1 — see [LICENSE](./LICENSE). Converts to Apache 2.0

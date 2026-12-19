@@ -4,6 +4,7 @@
   "devDependencies": {
     "@absolutejs/agency": "0.8.0",
     "@absolutejs/changelog": "^0.9.1",
+    "@absolutejs/health": "0.6.0",
     "@modelcontextprotocol/ext-apps": "2.0.0",
     "@types/bun": "latest",
     "drizzle-orm": "1.0.0-rc.6",
@@ -14,6 +15,7 @@
   },
   "peerDependencies": {
     "@absolutejs/agency": ">=0.8.0 <0.9.0",
+    "@absolutejs/health": ">=0.6.0 <0.7.0",
     "elysia": "^2.0.0-beta.6"
   },
   "dependencies": {
@@ -62,6 +64,11 @@
       "types": "./dist/src/local-auth.d.ts",
       "import": "./dist/local-auth.js",
       "default": "./dist/local-auth.js"
+    },
+    "./health": {
+      "types": "./dist/src/health.d.ts",
+      "import": "./dist/health.js",
+      "default": "./dist/health.js"
     }
   },
   "publishConfig": {
@@ -93,7 +100,7 @@
     "HUBSPOT_IMPLEMENTATION.md"
   ],
   "scripts": {
-    "build": "bun run build:apps && rm -rf dist && bun build src/index.ts src/callContext.ts src/manifest.ts src/commerce.ts src/apps.ts src/stdio.ts src/local-auth.ts --outdir dist --root ./src --target=bun --external @absolutejs/agency --external '@absolutejs/agency/*' --external elysia && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
+    "build": "bun run build:apps && rm -rf dist && bun build src/index.ts src/callContext.ts src/manifest.ts src/commerce.ts src/apps.ts src/stdio.ts src/local-auth.ts src/health.ts --outdir dist --root ./src --target=bun --external @absolutejs/agency --external '@absolutejs/agency/*' --external elysia && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
     "format": "prettier --write \"./**/*.{ts,json,md}\"",
     "release": "bun run format && bun run test && bun run build && bun publish",
     "test": "bun run build:apps && bun test",
@@ -106,5 +113,10 @@
     "canary:checkout": "bun canary/checkout.ts"
   },
   "types": "./dist/src/index.d.ts",
-  "version": "0.35.0"
+  "version": "0.36.0",
+  "peerDependenciesMeta": {
+    "@absolutejs/health": {
+      "optional": true
+    }
+  }
 }

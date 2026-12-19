@@ -1,3 +1,13 @@
+import {
+  mcpErrorKind,
+  recordMcpFailure,
+  recordMcpSuccess,
+  watchMcpOperation,
+} from "./healthLog";
+
+const TOKEN_LOAD = "token storage (load)";
+const TOKEN_SAVE = "token storage (save)";
+
 export type McpProtectedResourceMetadata = {
   resource: string;
   authorization_servers: string[];
@@ -157,6 +167,20 @@ const fetchJson = async <Value>(
   return JSON.parse(new TextDecoder().decode(bytes)) as Value;
 };
 
+/** One step of signing in to a remote server, recorded under its host. */
+const watchSignIn = async <Value>(url: string, run: () => Promise<Value>) => {
+  const host = URL.canParse(url) ? new URL(url).host : "invalid";
+  try {
+    const value = await run();
+    recordMcpSuccess("remote_sign_in", host);
+
+    return value;
+  } catch (error) {
+    recordMcpFailure("remote_sign_in", host, mcpErrorKind(error));
+    throw error;
+  }
+};
+
 export const discoverMcpAuthorization = async ({
   endpoint,
   fetch: fetcher,
@@ -167,50 +191,53 @@ export const discoverMcpAuthorization = async ({
   fetch: McpOAuthOptions["fetch"];
   resourceMetadataUrl?: string;
   maxMetadataBytes?: number;
-}): Promise<McpOAuthDiscovery> => {
-  const target = new URL(endpoint);
-  const resourceUrl =
-    resourceMetadataUrl ??
-    new URL(endpointMetadataPath(target), target.origin).toString();
-  const resource = await fetchJson<McpProtectedResourceMetadata>(
-    resourceUrl,
-    fetcher,
-    maxMetadataBytes,
-  );
-  if (resource.resource !== endpoint)
-    throw new Error(
-      "Protected resource metadata has the wrong resource identifier",
+}): Promise<McpOAuthDiscovery> =>
+  watchSignIn(endpoint, async () => {
+    const target = new URL(endpoint);
+    const resourceUrl =
+      resourceMetadataUrl ??
+      new URL(endpointMetadataPath(target), target.origin).toString();
+    const resource = await fetchJson<McpProtectedResourceMetadata>(
+      resourceUrl,
+      fetcher,
+      maxMetadataBytes,
     );
-  const issuer = resource.authorization_servers?.[0];
-  if (!issuer)
-    throw new Error("Protected resource metadata has no authorization server");
-  const issuerUrl = new URL(issuer);
-  if (issuerUrl.protocol !== "https:")
-    throw new Error("Authorization server issuer requires HTTPS");
-  const candidates = [
-    new URL("/.well-known/oauth-authorization-server", issuerUrl).toString(),
-    new URL("/.well-known/openid-configuration", issuerUrl).toString(),
-  ];
-  let authorizationServer: McpAuthorizationServerMetadata | undefined;
-  for (const candidate of candidates) {
-    try {
-      const metadata = await fetchJson<McpAuthorizationServerMetadata>(
-        candidate,
-        fetcher,
-        maxMetadataBytes,
+    if (resource.resource !== endpoint)
+      throw new Error(
+        "Protected resource metadata has the wrong resource identifier",
       );
-      if (metadata.issuer === issuer) {
-        authorizationServer = metadata;
-        break;
+    const issuer = resource.authorization_servers?.[0];
+    if (!issuer)
+      throw new Error(
+        "Protected resource metadata has no authorization server",
+      );
+    const issuerUrl = new URL(issuer);
+    if (issuerUrl.protocol !== "https:")
+      throw new Error("Authorization server issuer requires HTTPS");
+    const candidates = [
+      new URL("/.well-known/oauth-authorization-server", issuerUrl).toString(),
+      new URL("/.well-known/openid-configuration", issuerUrl).toString(),
+    ];
+    let authorizationServer: McpAuthorizationServerMetadata | undefined;
+    for (const candidate of candidates) {
+      try {
+        const metadata = await fetchJson<McpAuthorizationServerMetadata>(
+          candidate,
+          fetcher,
+          maxMetadataBytes,
+        );
+        if (metadata.issuer === issuer) {
+          authorizationServer = metadata;
+          break;
+        }
+      } catch {
+        // Try the other standards-defined discovery document.
       }
-    } catch {
-      // Try the other standards-defined discovery document.
     }
-  }
-  if (!authorizationServer)
-    throw new Error("Authorization server discovery failed");
-  return { resource, authorizationServer, resourceMetadataUrl: resourceUrl };
-};
+    if (!authorizationServer)
+      throw new Error("Authorization server discovery failed");
+    return { resource, authorizationServer, resourceMetadataUrl: resourceUrl };
+  });
 
 const random = (bytes = 32) =>
   Buffer.from(crypto.getRandomValues(new Uint8Array(bytes))).toString(
@@ -279,21 +306,26 @@ const parseTokens = (
   };
 };
 
-const tokenRequest = async ({
-  endpoint,
-  fetch: fetcher,
-  params,
-  dpopProof,
-  now,
-  resource,
-}: {
+const tokenRequest = (input: TokenRequest) =>
+  watchSignIn(input.resource, () => requestTokens(input));
+
+type TokenRequest = {
   endpoint: string;
   fetch: McpOAuthOptions["fetch"];
   params: URLSearchParams;
   dpopProof?: string;
   now: number;
   resource: string;
-}) => {
+};
+
+const requestTokens = async ({
+  endpoint,
+  fetch: fetcher,
+  params,
+  dpopProof,
+  now,
+  resource,
+}: TokenRequest) => {
   const response = await fetcher(endpoint, {
     method: "POST",
     redirect: "error",
@@ -325,6 +357,18 @@ export const createMcpOAuthProvider = (
   options: McpOAuthOptions & { endpoint: string },
 ): McpAuthorizationProvider => {
   const now = options.now ?? Date.now;
+  // Losing a rotated refresh token signs the user out, so storage is watched.
+  const store: McpOAuthTokenStore = {
+    load: (resource) =>
+      watchMcpOperation("remote_sign_in", TOKEN_LOAD, () =>
+        options.store.load(resource),
+      ),
+    remove: (resource) => options.store.remove(resource),
+    save: (tokens) =>
+      watchMcpOperation("remote_sign_in", TOKEN_SAVE, () =>
+        options.store.save(tokens),
+      ),
+  };
   let discovery: McpOAuthDiscovery | undefined;
   const ensureDiscovery = async (metadataUrl?: string) =>
     (discovery ??= await discoverMcpAuthorization({
@@ -357,7 +401,7 @@ export const createMcpOAuthProvider = (
       now: now(),
       resource: found.resource.resource,
     });
-    await options.store.save({
+    await store.save({
       ...next,
       refreshToken: next.refreshToken ?? tokens.refreshToken,
     });
@@ -366,11 +410,11 @@ export const createMcpOAuthProvider = (
 
   return {
     headers: async ({ method, url }) => {
-      let tokens = await options.store.load(options.endpoint);
+      let tokens = await store.load(options.endpoint);
       if (!tokens) return {};
       if (tokens.expiresAt !== undefined && tokens.expiresAt <= now() + 5_000) {
         if (!(await refresh(tokens))) return {};
-        tokens = await options.store.load(options.endpoint);
+        tokens = await store.load(options.endpoint);
         if (!tokens) return {};
       }
       const headers: Record<string, string> = {
@@ -389,7 +433,7 @@ export const createMcpOAuthProvider = (
         response.headers.get("www-authenticate"),
       );
       const found = await ensureDiscovery(challenge?.resourceMetadataUrl);
-      const existing = await options.store.load(found.resource.resource);
+      const existing = await store.load(found.resource.resource);
       if (existing?.refreshToken && (await refresh(existing))) return true;
       const scopes = [
         ...new Set([...(options.scopes ?? []), ...(challenge?.scopes ?? [])]),
@@ -430,7 +474,7 @@ export const createMcpOAuthProvider = (
         now: now(),
         resource: found.resource.resource,
       });
-      await options.store.save(tokens);
+      await store.save(tokens);
       return true;
     },
   };

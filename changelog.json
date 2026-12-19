@@ -6,6 +6,27 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "Health checks for @absolutejs/health at @absolutejs/mcp/health: connections, sign-in, tools, sessions, background tasks, the audit trail, commerce policy, and connected MCP servers and their sign-ins. Recorded as they happen, with nothing to wire; what a caller can cause (bad input, refused tokens, no credits) never fails a check by itself.",
+					"symbols": [
+						"createMcpHealthChecks",
+						"clearMcpHealthLog"
+					]
+				},
+				{
+					"kind": "fixed",
+					"summary": "A background task whose result can't be saved, because the task store is unreachable, no longer raises an unhandled rejection in the host process.",
+					"symbols": [
+						"McpTaskStore"
+					]
+				}
+			],
+			"date": "2026-12-19",
+			"version": "0.36.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "Extract readable error text from tool results, nested JSON and protocol errors without dumping raw envelopes.",
 					"symbols": [
 						"mcpToolErrorText"

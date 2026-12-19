@@ -7,6 +7,12 @@ import { MCP_APP_MIME } from "./apps";
 // injection defense, approval gating — is the host's responsibility around it.
 
 import { isRecord } from "./guards";
+import {
+  mcpErrorKind,
+  mcpStatusKind,
+  recordMcpFailure,
+  recordMcpSuccess,
+} from "./healthLog";
 import type {
   McpElicitationRequest,
   McpElicitResult,
@@ -190,6 +196,18 @@ const consumeSseStream = async (
 
 export const createMcpClient = (options: McpClientOptions): McpClient => {
   const doFetch = options.request ?? fetch;
+  const host = URL.canParse(options.url)
+    ? new URL(options.url).host
+    : "invalid";
+  /** The request itself failing is the remote server's (or the network's). */
+  const send = async (init: RequestInit) => {
+    try {
+      return await doFetch(options.url, init);
+    } catch (error) {
+      recordMcpFailure("remote", host, "network");
+      throw error;
+    }
+  };
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBytes = options.maxResponseBytes ?? 0;
   let protocolVersion = options.protocolVersion ?? DEFAULT_PROTOCOL;
@@ -250,6 +268,21 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
     );
   };
 
+  const readPayload = async (response: Response, isStream: boolean) => {
+    try {
+      return isStream
+        ? await consumeSseStream(response, maxBytes, answerServer)
+        : await parseBody(response, maxBytes);
+    } catch (error) {
+      // The host's own `onElicit` also runs in here; its errors aren't theirs.
+      const kind = mcpErrorKind(error);
+      if (kind === "network") recordMcpFailure("remote", host, kind);
+      else if (error instanceof McpClientError || error instanceof SyntaxError)
+        recordMcpFailure("remote", host, "malformed");
+      throw error;
+    }
+  };
+
   const rpc = async (method: string, params?: unknown) => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -270,7 +303,7 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
         method,
         ...(params === undefined ? {} : { params }),
       });
-      let response = await doFetch(options.url, {
+      let response = await send({
         body: requestBody,
         headers,
         method: "POST",
@@ -283,7 +316,7 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
           url: options.url,
         });
         if (retry) {
-          response = await doFetch(options.url, {
+          response = await send({
             body: requestBody,
             headers: { ...headers, ...(await authorizationHeaders("POST")) },
             method: "POST",
@@ -292,11 +325,16 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
         }
       }
       if (response.status === 401) {
+        recordMcpFailure("remote", host, mcpStatusKind(response.status));
         throw new McpClientError("The MCP server rejected the credentials", {
           status: 401,
         });
       }
       if (!response.ok) {
+        // A 404 is an expired session and other 4xx are about this request;
+        // neither says the server is unwell.
+        const kind = mcpStatusKind(response.status);
+        if (kind !== "rejected") recordMcpFailure("remote", host, kind);
         // Do not replay tools: callers must decide whether retrying is safe.
         // Clear only the rejected session, not a newer concurrent session.
         if (
@@ -325,12 +363,12 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
       const isStream = (response.headers.get("content-type") ?? "").includes(
         "text/event-stream",
       );
-      const payload = isStream
-        ? await consumeSseStream(response, maxBytes, answerServer)
-        : await parseBody(response, maxBytes);
+      const payload = await readPayload(response, isStream);
       if (!isRecord(payload)) {
+        recordMcpFailure("remote", host, "malformed");
         throw new McpClientError("Malformed JSON-RPC response");
       }
+      recordMcpSuccess("remote", host);
       if (isRecord(payload.error)) {
         const message =
           typeof payload.error.message === "string"
