@@ -4,7 +4,7 @@
   "devDependencies": {
     "@absolutejs/agency": "0.8.0",
     "@absolutejs/changelog": "^0.9.1",
-    "@absolutejs/health": "0.6.0",
+    "@absolutejs/health": "0.7.0",
     "@modelcontextprotocol/ext-apps": "2.0.0",
     "@types/bun": "latest",
     "drizzle-orm": "1.0.0-rc.6",
@@ -15,7 +15,7 @@
   },
   "peerDependencies": {
     "@absolutejs/agency": ">=0.8.0 <0.9.0",
-    "@absolutejs/health": ">=0.6.0 <0.7.0",
+    "@absolutejs/health": ">=0.6.0 <0.8.0",
     "elysia": "^2.0.0-beta.6"
   },
   "dependencies": {
@@ -113,7 +113,7 @@
     "canary:checkout": "bun canary/checkout.ts"
   },
   "types": "./dist/src/index.d.ts",
-  "version": "0.36.0",
+  "version": "0.36.1",
   "peerDependenciesMeta": {
     "@absolutejs/health": {
       "optional": true
