@@ -5,6 +5,17 @@
 		{
 			"changes": [
 				{
+					"detail": "The optional `@absolutejs/health` peer now accepts 0.7 (`>=0.6.0 <0.8.0`), so apps on the current health release no longer get a peer warning. The health checks are tested against 0.7.0.",
+					"kind": "changed",
+					"summary": "Works with @absolutejs/health 0.7"
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.36.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Health checks for @absolutejs/health at @absolutejs/mcp/health: connections, sign-in, tools, sessions, background tasks, the audit trail, commerce policy, and connected MCP servers and their sign-ins. Recorded as they happen, with nothing to wire; what a caller can cause (bad input, refused tokens, no credits) never fails a check by itself.",
 					"symbols": [
