@@ -235,6 +235,13 @@ export type McpCallGate = { block: string };
 export type McpToolContext<Caller> = { caller: Caller; meta: McpCallMeta };
 
 export type McpAgencyOptions<Caller> = {
+  businessKey: (context: {
+    caller: Caller;
+    actor: AgentActor;
+    name: string;
+    args: unknown;
+    clientKey?: string;
+  }) => string | Promise<string>;
   enforcement: Agency;
   resolveActor: (context: {
     caller: Caller;

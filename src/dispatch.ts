@@ -569,14 +569,23 @@ const runTool = async <Caller>(
         idempotencyBinding?.mode === "field"
           ? valueAtPath(args, idempotencyBinding.field)
           : undefined;
+      const key = await agency.businessKey({
+        caller,
+        actor: structuredClone(actor),
+        name,
+        args: structuredClone(args),
+        clientKey:
+          typeof idempotencyKey === "string" ? idempotencyKey : undefined,
+      });
+      if (typeof key !== "string" || !key.trim())
+        throw new Error("Missing host business key");
       const requested = await agency.enforcement.request({
         ...actionInput,
         context: {
           ...actionInput.context,
           manifest_authorization: tool.authorization,
         },
-        idempotencyKey:
-          typeof idempotencyKey === "string" ? idempotencyKey : undefined,
+        idempotencyKey: key,
         spend:
           typeof amount === "number" && typeof currency === "string"
             ? { amountMinor: amount, currency }
@@ -607,6 +616,7 @@ const runTool = async <Caller>(
         );
         const executed = await agency.enforcement.execute({
           executor: `mcp:${config.serverInfo.name}/${name}`,
+          actionId: requested.action.actionId,
           leaseId: lease.leaseId,
           run: invoke,
         });

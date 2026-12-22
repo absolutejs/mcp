@@ -601,9 +601,9 @@ Declare `execution: "read-only"` or `execution: "side-effect"` on every register
 Apply Reliability 0.2.3 TOOL_LEDGER_SCHEMA_SQL before enabling writes. Bind a createPostgresToolLedger<McpToolResult> to the authenticated tenant and account with a transaction runner and protected, exact JSON storage. Implement the server option as follows.
 
 ```ts
-async function authorizeWrite({caller, name, args, signal}) {
-  const approval = await approvals.requireExact({caller, name, args, signal})
-  return {approval, ledger: ledgerFor(caller)}
+async function authorizeWrite({ caller, name, args, signal }) {
+  const approval = await approvals.requireExact({ caller, name, args, signal });
+  return { approval, ledger: ledgerFor(caller) };
 }
 ```
 
@@ -612,3 +612,7 @@ Return a stable businessKey, tenant, account, single-use authorizationId and exp
 Drain old task workers before migration. Custom stores need an atomic claim(taskId) that refuses cancelled or started tasks. Cancellation must atomically stop queued work or set cancelRequested on an active task. Memory is for development. PostgreSQL stores flags in the existing data column. An active write can still finish. Never interpret a cancellation request as proof of no effect. Fence workers before review, reconcile the ledger against the destination, and use pending and resolve with audited evidence. Confirm the exact result or verify no effect and require fresh authorization. After reconciliation update the protected task row with the verified outcome and clear reviewRequired. Reconcile stuck working tasks on restart. No worker automatically replays them.
 
 Clients must implement authorizeTool for callTool and callToolAsTask. Check the exact URL, name, arguments and task options against host policy. Return {execution:"read-only"} for trusted reads or {execution:"side-effect",approval,ledger} with a distinct outbound scope. Task submissions record the accepted handle. Verify final completion separately. Use a protected ledger for the result or handle. Client responses default to 8 MiB and allow 1 byte through 64 MiB. JSON-RPC replies must match the request ID and protocol. Redirects and automatic tool replay after 401 are disabled. Refresh credentials before submission. Treat ambiguous failures as review cases.
+
+## Migration to 0.38.0
+
+Use Agency 0.9 with a tenant-bound instance, operation authorization, trusted live policy revision and protected results. Review legacy pending actions offline and reissue approvals. Reuse a stable business key and exact inputs. Never automatically resubmit uncertain work. Supply agency.businessKey({caller,actor,name,args,clientKey}) from trusted host state for guarded tools. Validate any client hint.

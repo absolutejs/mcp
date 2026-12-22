@@ -1,3 +1,4 @@
+import { createMemoryAgencyResults } from "@absolutejs/agency";
 import { describe, expect, test } from "bun:test";
 import {
   allowAllPolicy,
@@ -34,10 +35,18 @@ const config = (
   over: Partial<McpServerConfig<Caller>> = {},
 ) => {
   const store = createMemoryAgencyStore();
-  const agency = createAgency({ policy, store });
+  const agency = createAgency({
+    tenantId: "fixture",
+    policyRevision: () => "v1",
+    authorize: () => true,
+    results: createMemoryAgencyResults(),
+    policy,
+    store,
+  });
   const server: McpServerConfig<Caller> = {
     agency: {
       enforcement: agency,
+      businessKey: () => "host-send",
       resolveActor: ({ caller, scopes }) => ({
         agentId: "agent-1",
         scopes,
@@ -85,6 +94,26 @@ const config = (
 };
 
 describe("agency tool enforcement", () => {
+  test("rejects an empty host key even when the client supplied one", async () => {
+    const { agency, server } = config(allowAllPolicy());
+    const response = await dispatchMcp(
+      { ...server, agency: { ...server.agency!, businessKey: () => "" } },
+      { id: "user-1" },
+      ["messages:send"],
+      rpc("tools/call", {
+        arguments: {
+          amountMinor: 250,
+          body: "hello",
+          currency: "USD",
+          idempotencyKey: "send-1",
+        },
+        name: "send",
+      }),
+    );
+    await body(response);
+    expect((await agency.inspect("agent-1")).actions).toHaveLength(0);
+  });
+
   test("executes guarded calls through a single-use lease and receipt", async () => {
     const { agency, server } = config(allowAllPolicy());
     const response = await dispatchMcp(
@@ -106,7 +135,7 @@ describe("agency tool enforcement", () => {
     const ledger = await agency.inspect("agent-1");
     expect(ledger.actions).toHaveLength(1);
     expect(ledger.actions[0]).toMatchObject({
-      idempotencyKey: "send-1",
+      idempotencyKey: "host-send",
       spend: { amountMinor: 250, currency: "USD" },
     });
     expect(ledger.receipts[0]?.status).toBe("succeeded");
