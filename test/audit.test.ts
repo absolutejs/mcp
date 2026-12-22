@@ -17,6 +17,7 @@ const config = (records: Audit[]): McpServerConfig<string> => ({
     echo: {
       description: "Echo",
       inputSchema: { type: "object" },
+      execution: "read-only" as const,
       handler: async (args) => JSON.stringify(args),
     },
   }),
@@ -72,12 +73,13 @@ test("thrown dispatch and tool errors have traceable failure results", async () 
     throw Error("Cannot check capacity");
   };
   await call(server);
-  expect(JSON.stringify(records[0]?.result)).toContain("Cannot check capacity");
+  expect(JSON.stringify(records[0]?.result)).toContain("Tool dispatch failed");
   delete server.beforeCall;
   server.tools = () => ({
     echo: {
       description: "Fail",
       inputSchema: {},
+      execution: "read-only" as const,
       handler: async () => {
         throw Error("Search unavailable");
       },
@@ -85,7 +87,9 @@ test("thrown dispatch and tool errors have traceable failure results", async () 
   });
   await call(server);
   expect(records[1]).toMatchObject({ ok: false, outcome: "failed" });
-  expect(JSON.stringify(records[1]?.result)).toContain("Search unavailable");
+  expect(JSON.stringify(records[1]?.result)).toContain(
+    "Tool failed: Request failed",
+  );
 });
 test("deferred tool execution audits once at completion instead of misreporting task admission", async () => {
   const { createMemoryMcpTaskStore } = await import("../src/index");
@@ -111,6 +115,7 @@ test("deferred tool execution audits once at completion instead of misreporting 
       description: "Deferred",
       inputSchema: {},
       taskSupport: "optional",
+      execution: "read-only" as const,
       handler: async () => "Saved result",
     },
   });
@@ -143,6 +148,7 @@ test("streaming elicitation emits one final audit record", async () => {
       description: "Ask",
       inputSchema: { type: "object" },
       mayElicit: true,
+      execution: "read-only" as const,
       handler: async (_args, context) => {
         const answer = await context.elicit({
           message: "Confirm",
@@ -163,6 +169,7 @@ test("streaming elicitation emits one final audit record", async () => {
       input instanceof Request ? input : new Request(input, init),
     )) ?? new Response("Not found", { status: 404 })) as typeof fetch;
   const client = createMcpClient({
+    authorizeTool: async () => ({ execution: "read-only" }),
     request,
     url: "https://example.test/mcp",
     onElicit: () => ({ action: "accept", content: { confirm: true } }),

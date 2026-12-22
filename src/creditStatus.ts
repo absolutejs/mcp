@@ -35,6 +35,7 @@ export const createCreditBalanceTool = (options: {
     },
     additionalProperties: false,
   },
+  execution: "read-only" as const,
   handler: async () => {
     const balance = await options.read();
     if (

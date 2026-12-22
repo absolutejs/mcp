@@ -5,6 +5,34 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Add host policies and atomic task claims. Migrate existing workers and protect durable results as described in README.",
+						"manual": true
+					},
+					"summary": "Classify tools, fence authorized writes and task cancellation, and validate bounded replies",
+					"symbols": [
+						"createBillingManagementTool",
+						"McpTool",
+						"McpToolCallContext",
+						"McpServerConfig",
+						"McpClientOptions",
+						"McpClient",
+						"McpTask",
+						"McpTaskStore",
+						"createMcpClient",
+						"dispatchMcp",
+						"createMcpHandler",
+						"mcpServer"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.37.0"
+		},
+		{
+			"changes": [
+				{
 					"detail": "The optional `@absolutejs/health` peer now accepts 0.7 (`>=0.6.0 <0.8.0`), so apps on the current health release no longer get a peer warning. The health checks are tested against 0.7.0.",
 					"kind": "changed",
 					"summary": "Works with @absolutejs/health 0.7"

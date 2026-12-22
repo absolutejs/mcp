@@ -60,6 +60,7 @@ export const budgetedMcpTool = (options: {
         input: tool.inputSchema,
       },
     },
+    execution: "side-effect" as const,
     handler: async (args, context) => {
       if (args === null || typeof args !== "object" || Array.isArray(args))
         throw new Error("Invalid credit work request");

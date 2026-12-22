@@ -11,6 +11,7 @@ test("credit wrapper validates budget before execution and forwards only nested 
   const tool: McpTool = {
     description: "Read",
     inputSchema: { type: "object" },
+    execution: "read-only" as const,
     handler: (input) => {
       calls++;
       return JSON.stringify(input);
@@ -40,6 +41,7 @@ test("wrapping cannot silently alter existing commerce and required-task contrac
   const tool: McpTool = {
     description: "Read",
     inputSchema: {},
+    execution: "read-only" as const,
     handler: () => "ok",
     taskSupport: "required",
   };

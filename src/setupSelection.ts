@@ -66,6 +66,7 @@ export const createSetupSelectionTools = (adapter: {
       properties: {},
       additionalProperties: false,
     },
+    execution: "read-only" as const,
     handler: async (args) => {
       if (!isRecord(args) || Object.keys(args).length)
         throw Error("This tool takes no arguments");
@@ -89,6 +90,7 @@ export const createSetupSelectionTools = (adapter: {
       required: ["expectedRevision", "selectedId"],
       additionalProperties: false,
     },
+    execution: "side-effect" as const,
     handler: async (args) => {
       if (
         !isRecord(args) ||

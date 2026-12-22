@@ -19,9 +19,11 @@
     "elysia": "^2.0.0-beta.6"
   },
   "dependencies": {
+    "@absolutejs/billing": "^0.20.2",
     "@absolutejs/manifest": "^0.10.0",
-    "typebox": "^1.4.8",
-    "@absolutejs/billing": "^0.20.2"
+    "@absolutejs/reliability": "0.2.3",
+    "ajv": "8.20.0",
+    "typebox": "^1.4.8"
   },
   "license": "BUSL-1.1",
   "absolutejs": {
@@ -100,7 +102,7 @@
     "HUBSPOT_IMPLEMENTATION.md"
   ],
   "scripts": {
-    "build": "bun run build:apps && rm -rf dist && bun build src/index.ts src/callContext.ts src/manifest.ts src/commerce.ts src/apps.ts src/stdio.ts src/local-auth.ts src/health.ts --outdir dist --root ./src --target=bun --external @absolutejs/agency --external '@absolutejs/agency/*' --external elysia && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
+    "build": "bun run build:apps && rm -rf dist && bun build src/index.ts src/callContext.ts src/manifest.ts src/commerce.ts src/apps.ts src/stdio.ts src/local-auth.ts src/health.ts --outdir dist --root ./src --target=bun --external @absolutejs/reliability --external @absolutejs/agency --external '@absolutejs/agency/*' --external elysia && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
     "format": "prettier --write \"./**/*.{ts,json,md}\"",
     "release": "bun run format && bun run test && bun run build && bun publish",
     "test": "bun run build:apps && bun test",
@@ -113,7 +115,7 @@
     "canary:checkout": "bun canary/checkout.ts"
   },
   "types": "./dist/src/index.d.ts",
-  "version": "0.36.1",
+  "version": "0.37.0",
   "peerDependenciesMeta": {
     "@absolutejs/health": {
       "optional": true

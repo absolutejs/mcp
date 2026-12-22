@@ -18,6 +18,7 @@ const baseConfig = (
   tools: () => ({
     echo: {
       description: "echo the input",
+      execution: "read-only" as const,
       handler: (args) => `echoed ${JSON.stringify(args)}`,
       inputSchema: { type: "object" },
     },
@@ -74,6 +75,7 @@ describe("dispatchMcp", () => {
           annotations: { destructiveHint: true },
           coaz: true,
           description: "danger",
+          execution: "read-only" as const,
           handler: () => "ok",
           inputSchema: {
             type: "object",
@@ -117,6 +119,7 @@ describe("dispatchMcp", () => {
       tools: () => ({
         echo: {
           description: "echo",
+          execution: "read-only" as const,
           handler: () => {
             ran = true;
 
@@ -144,6 +147,7 @@ describe("dispatchMcp", () => {
       tools: ({ meta }) => ({
         touch: {
           description: "touch",
+          execution: "read-only" as const,
           handler: () => {
             meta.touched = "member-42";
 
@@ -166,6 +170,7 @@ describe("dispatchMcp", () => {
       tools: () => ({
         boom: {
           description: "boom",
+          execution: "read-only" as const,
           handler: () => {
             throw new Error("kaboom");
           },
@@ -179,7 +184,7 @@ describe("dispatchMcp", () => {
     const payload = result.result as Record<string, unknown>;
     expect(payload.isError).toBe(true);
     expect((payload.content as { text: string }[])[0]?.text).toContain(
-      "kaboom",
+      "Request failed",
     );
     expect(records).toEqual([false]);
   });
@@ -213,12 +218,14 @@ describe("per-tool scope gating", () => {
     tools: () => ({
       admin_wipe: {
         description: "scoped",
+        execution: "read-only" as const,
         handler: () => "wiped",
         inputSchema: { type: "object" },
         scope: "admin",
       },
       read_status: {
         description: "open",
+        execution: "read-only" as const,
         handler: () => "ok",
         inputSchema: { type: "object" },
       },
@@ -262,6 +269,7 @@ describe("rich tool results", () => {
       tools: () => ({
         shot: {
           description: "image",
+          execution: "read-only" as const,
           handler: () => [
             { data: "abc", mimeType: "image/png", type: "image" },
           ],
@@ -282,6 +290,7 @@ describe("rich tool results", () => {
       tools: () => ({
         data: {
           description: "structured",
+          execution: "read-only" as const,
           handler: () => ({
             content: [{ text: "see structured", type: "text" as const }],
             structuredContent: { count: 3 },

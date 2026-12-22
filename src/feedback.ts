@@ -87,6 +87,7 @@ export const feedbackTools = <Caller>(config: {
     },
     description:
       "Report a bug or broken behaviour on the user's behalf. Use when the user says something is broken, wrong, or not working — confirm the details with them first, then file it. Reports as THIS user's account.",
+    execution: "side-effect" as const,
     handler: async (args) => {
       const problem = asText(args, "problem");
       if (!problem) return "Tell me what's broken and I'll report it.";
@@ -131,6 +132,7 @@ export const feedbackTools = <Caller>(config: {
     },
     description:
       "Record the user's verdict on how this is going — call whenever they say a result was wrong, unhelpful, or missed what they asked for (rating 'bad'), or that something worked well (rating 'good'). Pass their reason in their OWN words. This is the only way feedback from this client reaches the team, so use it rather than only apologising.",
+    execution: "side-effect" as const,
     handler: async (args) => {
       const rating = Reflect.get(args ?? {}, "rating");
       const reason = asText(args, "reason");

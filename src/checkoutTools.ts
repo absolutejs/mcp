@@ -35,6 +35,7 @@ export const createCheckoutHandoffTool = (options: {
     required: ["productId"],
     additionalProperties: false,
   },
+  execution: "side-effect" as const,
   handler: async (input) => {
     if (
       !record(input) ||
@@ -88,6 +89,7 @@ export const createPurchaseStatusTool = (options: {
     required: ["purchaseId"],
     additionalProperties: false,
   },
+  execution: "read-only" as const,
   handler: async (input) => {
     if (
       !record(input) ||

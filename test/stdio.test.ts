@@ -10,6 +10,7 @@ async function run(chunks: Uint8Array[], limit?: number) {
         status: {
           description: "Status only",
           inputSchema: { type: "object", additionalProperties: false },
+          execution: "read-only" as const,
           handler: () => "copied",
         },
       }),

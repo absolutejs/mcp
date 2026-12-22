@@ -17,6 +17,7 @@ const caller: Caller = { id: "u1" };
 const bookingTools = (): McpToolRegistry => ({
   book_table: {
     description: "Book a table; asks the user for the party size.",
+    execution: "read-only" as const,
     handler: async (_args, context) => {
       if (!context.canElicit) {
         return "This client can't ask you anything — tell me the party size.";
@@ -40,6 +41,7 @@ const bookingTools = (): McpToolRegistry => ({
   connect_calendar: {
     description:
       "Connect a calendar without exposing credentials to the MCP client.",
+    execution: "read-only" as const,
     handler: async (_args, context) => {
       if (!context.canElicitUrl)
         return "This client cannot open a secure flow.";
@@ -58,12 +60,23 @@ const bookingTools = (): McpToolRegistry => ({
   },
   plain: {
     description: "A tool that never asks anything.",
+    execution: "read-only" as const,
     handler: () => "fine",
     inputSchema: { type: "object" },
   },
 });
 
 const serverConfig = (): McpServerConfig<Caller> => ({
+  authorizeWrite: async () => ({
+    approval: {
+      tenant: "fixture",
+      account: "u",
+      authorizationId: crypto.randomUUID(),
+      businessKey: "k",
+      expiresAt: Date.now() + 5000,
+    },
+    ledger: { durable: true, execute: async (_request, run) => run("key") },
+  }),
   authorize: async () => ({ caller, ok: true }),
   elicitation: { enabled: true },
   instructions: `Book tables. ${FEEDBACK_INSTRUCTIONS}`,
@@ -108,6 +121,7 @@ const connect = (
   }) as typeof fetch;
 
   return createMcpClient({
+    authorizeTool: async () => ({ execution: "read-only" }),
     request,
     url: "https://example.test/mcp",
     ...(onElicit === undefined ? {} : { onElicit }),

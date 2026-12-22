@@ -24,6 +24,7 @@ const serverConfig: McpServerConfig<Caller> = {
   tools: () => ({
     add: {
       description: "add two numbers",
+      execution: "read-only" as const,
       handler: (args) => {
         const { a, b } = args as { a: number; b: number };
 
@@ -114,6 +115,7 @@ describe("createMcpClient against the handler (interop)", () => {
 
   test("initialize + tools/list + callTool round-trip with a bearer header", async () => {
     const client = createMcpClient({
+      authorizeTool: async () => ({ execution: "read-only" }),
       headers: { authorization: "Bearer good" },
       request: clientFetch,
       url,
@@ -132,6 +134,7 @@ describe("createMcpClient against the handler (interop)", () => {
 
   test("a bad bearer surfaces as McpClientError(401)", async () => {
     const client = createMcpClient({
+      authorizeTool: async () => ({ execution: "read-only" }),
       headers: { authorization: "Bearer nope" },
       request: clientFetch,
       url,
@@ -141,6 +144,7 @@ describe("createMcpClient against the handler (interop)", () => {
 
   test("a JSON-RPC error from the server surfaces as an McpClientError", async () => {
     const client = createMcpClient({
+      authorizeTool: async () => ({ execution: "read-only" }),
       headers: { authorization: "Bearer good" },
       request: clientFetch,
       url,
@@ -161,7 +165,11 @@ describe("createMcpClient against the handler (interop)", () => {
         `event: message\ndata: ${JSON.stringify({ id: 1, jsonrpc: "2.0", result: { tools: [{ name: "sse_tool" }] } })}\n\n`,
         { headers: { "content-type": "text/event-stream" } },
       )) as typeof fetch;
-    const client = createMcpClient({ request: sseFetch, url });
+    const client = createMcpClient({
+      authorizeTool: async () => ({ execution: "read-only" }),
+      request: sseFetch,
+      url,
+    });
     const tools = await client.listTools();
     expect(tools.map((tool) => tool.name)).toEqual(["sse_tool"]);
   });
@@ -173,7 +181,12 @@ describe("createMcpClient against the handler (interop)", () => {
           reject(new Error("aborted"));
         });
       })) as typeof fetch;
-    const client = createMcpClient({ request: hangFetch, timeoutMs: 20, url });
+    const client = createMcpClient({
+      authorizeTool: async () => ({ execution: "read-only" }),
+      request: hangFetch,
+      timeoutMs: 20,
+      url,
+    });
     expect(client.ping()).rejects.toThrow();
   });
 });

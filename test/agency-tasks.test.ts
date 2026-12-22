@@ -47,6 +47,16 @@ const config = (
     authorize: async () => ({ caller: { id: "user-1" }, ok: true }),
     issuer: "https://example.test",
     path: "/mcp",
+    authorizeWrite: async () => ({
+      approval: {
+        tenant: "fixture",
+        account: "u",
+        authorizationId: crypto.randomUUID(),
+        businessKey: "k",
+        expiresAt: Date.now() + 5000,
+      },
+      ledger: { durable: true, execute: async (_request, run) => run("key") },
+    }),
     serverInfo: { name: "test", version: "1.0.0" },
     tools: () => ({
       send: {
@@ -62,6 +72,7 @@ const config = (
           },
         },
         description: "send",
+        execution: "side-effect" as const,
         handler: () => "sent",
         inputSchema: { type: "object" },
         taskSupport: "optional",

@@ -18,6 +18,7 @@ const fixture = (readOnly = true, shared = false, brokenDelete = false) => {
         description: "Account read",
         inputSchema: { type: "object" },
         annotations: { readOnlyHint: readOnly },
+        execution: "read-only" as const,
         handler: () => (shared ? "same" : caller),
       },
     }),

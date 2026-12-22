@@ -70,10 +70,17 @@ export const createPostgresMcpTaskStore = ({
 }): McpTaskStore => {
   const ns = namespaceOf(namespace);
   return {
+    claim: async (taskId) => {
+      const result = await client.query(
+        `UPDATE ${ns}.tasks SET data=data || '{"started":true}'::jsonb WHERE task_id=$1 AND status='working' AND NOT (data ? 'started') AND (expires_at IS NULL OR expires_at>$2::timestamptz) RETURNING task_id`,
+        [taskId, now().toISOString()],
+      );
+      return result.rows.length === 1;
+    },
     cancel: async (taskId) => {
       const updatedAt = now().toISOString();
       await client.query(
-        `UPDATE ${ns}.tasks SET status = 'cancelled', updated_at = $2::timestamptz, data = data || $3::jsonb WHERE task_id = $1 AND status NOT IN ('cancelled','completed','failed')`,
+        `UPDATE ${ns}.tasks SET status = CASE WHEN data ? 'started' THEN status ELSE 'cancelled' END, updated_at = $2::timestamptz, data = data || CASE WHEN data ? 'started' THEN '{"cancelRequested":true,"statusMessage":"Cancellation requested"}'::jsonb ELSE $3::jsonb END WHERE task_id = $1 AND status NOT IN ('cancelled','completed','failed')`,
         [
           taskId,
           updatedAt,

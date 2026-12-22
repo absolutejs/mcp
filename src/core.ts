@@ -202,7 +202,29 @@ export const handleMcpRequest = async <Caller>(
   }
 
   if (request.method === "POST" && pathname === config.path) {
-    const body = await request.json().catch(() => undefined);
+    const reader = request.body?.getReader();
+    if (!reader) return new Response(null, { status: 400 });
+    let body: unknown;
+    try {
+      const decoder = new TextDecoder("utf8", { fatal: true });
+      let bytes = 0,
+        text = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > 2097152) {
+          void reader.cancel().catch(() => {});
+          return new Response(null, { status: 413 });
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      body = JSON.parse(text + decoder.decode());
+    } catch {
+      body = undefined;
+    } finally {
+      reader.releaseLock();
+    }
 
     return runMcpPost(config, request, body);
   }

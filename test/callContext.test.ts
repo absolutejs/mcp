@@ -12,6 +12,7 @@ const server = (): McpServerConfig<string> => ({
     probe: {
       description: "Probe",
       inputSchema: { type: "object" },
+      execution: "read-only" as const,
       handler: async () => {
         const first = currentMcpCall();
         await new Promise((resolve) => setTimeout(resolve, 5));
@@ -56,6 +57,7 @@ test("failed start persistence prevents effects; completion failure does not rer
     probe: {
       description: "Probe",
       inputSchema: { type: "object" },
+      execution: "read-only" as const,
       handler: () => {
         effects++;
         return "done";

@@ -593,3 +593,22 @@ Do not put secrets in presentation metadata; the connected host and app receive 
 A non-app host still receives the compact model data and can retrieve detail with
 the same authorized tools. Avoid serializing full state into both text and
 structured output on every mutation.
+
+## Migrating to 0.37
+
+Declare `execution: "read-only"` or `execution: "side-effect"` on every registered tool. Only classify verified reads as read-only. Treat remote annotations as hints. Unclassified tools and writes without authorizeWrite are hidden and rejected. Keep Agency authorization and commerce configuration. Both still apply. Use object arguments and locally resolvable JSON schemas. The raw HTTP handler limits request bodies to 2 MiB. Configure a corresponding transport limit in gateways that parse requests before dispatch.
+
+Apply Reliability 0.2.3 TOOL_LEDGER_SCHEMA_SQL before enabling writes. Bind a createPostgresToolLedger<McpToolResult> to the authenticated tenant and account with a transaction runner and protected, exact JSON storage. Implement the server option as follows.
+
+```ts
+async function authorizeWrite({caller, name, args, signal}) {
+  const approval = await approvals.requireExact({caller, name, args, signal})
+  return {approval, ledger: ledgerFor(caller)}
+}
+```
+
+Return a stable businessKey, tenant, account, single-use authorizationId and expiresAt in Unix milliseconds. Include the trusted destination and tool version in operation identity. Never accept a model-supplied grant. Forward context.signal and context.idempotencyKey. Existing budget wrappers still require their own Billing admission.
+
+Drain old task workers before migration. Custom stores need an atomic claim(taskId) that refuses cancelled or started tasks. Cancellation must atomically stop queued work or set cancelRequested on an active task. Memory is for development. PostgreSQL stores flags in the existing data column. An active write can still finish. Never interpret a cancellation request as proof of no effect. Fence workers before review, reconcile the ledger against the destination, and use pending and resolve with audited evidence. Confirm the exact result or verify no effect and require fresh authorization. After reconciliation update the protected task row with the verified outcome and clear reviewRequired. Reconcile stuck working tasks on restart. No worker automatically replays them.
+
+Clients must implement authorizeTool for callTool and callToolAsTask. Check the exact URL, name, arguments and task options against host policy. Return {execution:"read-only"} for trusted reads or {execution:"side-effect",approval,ledger} with a distinct outbound scope. Task submissions record the accepted handle. Verify final completion separately. Use a protected ledger for the result or handle. Client responses default to 8 MiB and allow 1 byte through 64 MiB. JSON-RPC replies must match the request ID and protocol. Redirects and automatic tool replay after 401 are disabled. Refresh credentials before submission. Treat ambiguous failures as review cases.

@@ -133,6 +133,8 @@ export type McpElicitBus = {
 /** Passed to a tool handler as its second argument. Ignore it and nothing
  *  changes — every existing handler keeps working. */
 export type McpToolCallContext = {
+  signal?: AbortSignal;
+  idempotencyKey?: string;
   /** True when this client can actually show the user a form. Check it before
    *  designing a flow around elicit(). */
   canElicit: boolean;
@@ -146,6 +148,7 @@ export type McpToolCallContext = {
 
 /** One callable tool. `inputSchema` is a JSON Schema object. */
 export type McpTool = {
+  execution: "side-effect" | "read-only";
   /** Optional Apps view; serialized only for negotiated clients. Both model and app may call the tool. */
   ui?: { resourceUri: string };
   /** Server-owned commerce classification; fails closed without commerce context. */
@@ -248,6 +251,9 @@ export type McpTaskStatus =
   | "working";
 
 export type McpTask = {
+  started?: boolean;
+  cancelRequested?: boolean;
+  reviewRequired?: boolean;
   authorizationKey: string;
   createdAt: string;
   error?: Record<string, unknown>;
@@ -262,6 +268,7 @@ export type McpTask = {
 };
 
 export type McpTaskStore = {
+  claim: (taskId: string) => boolean | Promise<boolean>;
   cancel: (taskId: string) => Promise<void> | void;
   get: (taskId: string) => Promise<McpTask | null> | McpTask | null;
   /** List only tasks owned by this authorization context, newest first. */
@@ -360,6 +367,16 @@ export type McpAppPresentation = {
 };
 
 export type McpServerConfig<Caller> = {
+  /** Trusted host authorization, independently of Agency and discovery metadata. */
+  authorizeWrite?: (request: {
+    caller: Caller;
+    name: string;
+    args: unknown;
+    signal?: AbortSignal;
+  }) => Promise<{
+    approval: import("@absolutejs/reliability").ToolApproval;
+    ledger: import("@absolutejs/reliability").ToolLedger<McpToolResult>;
+  }>;
   /** Optional, best-effort discovery evidence. Treat the reported client name
    * as untrusted. No request bodies or arbitrary requested URIs are forwarded. */
   onAppEvent?: (record: {

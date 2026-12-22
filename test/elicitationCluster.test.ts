@@ -63,6 +63,7 @@ const instance = (store: McpSessionStore, bus: McpElicitBus) => {
     tools: () => ({
       book_table: {
         description: "Book a table.",
+        execution: "read-only" as const,
         handler: async (_args, context) => {
           const answer = await context.elicit({
             message: "How many people?",

@@ -1,3 +1,22 @@
+import Ajv from "ajv";
+import { toolFingerprint } from "./toolBinding";
+const validator = new Ajv({
+  strict: false,
+  strictSchema: true,
+  validateFormats: false,
+  addUsedSchema: false,
+  ownProperties: true,
+});
+validator.addKeyword("x-coaz-mapping");
+const activeTasks = new WeakMap<McpTaskStore, Map<string, AbortController>>();
+import type { McpTaskStore } from "./types";
+function classified<Caller>(tool: McpTool, config: McpServerConfig<Caller>) {
+  return tool.execution === "read-only"
+    ? !tool.authorization ||
+        tool.authorization.effects.every((e) => e === "read")
+    : tool.execution === "side-effect" &&
+        typeof config.authorizeWrite === "function";
+}
 import { clientSupportsMcpApps, appResourceContent } from "./apps";
 import { evaluateCommerce, type CommerceDecision } from "./commerce";
 // The MCP method dispatcher. Pure and framework-free: given the server config,
@@ -301,6 +320,7 @@ const toolsList = async <Caller>(
   const visible = Object.entries(tools)
     .filter(
       ([name, tool]) =>
+        classified(tool, config) &&
         commerceVisible.has(name) &&
         scopeAllows(tool, scopes) &&
         agencyAllows(config, tool, scopes),
@@ -456,7 +476,49 @@ const runTool = async <Caller>(
             ...eligibility,
           },
         };
-      const returned = normalizeResult(await tool.handler(args, context));
+      context.signal?.throwIfAborted();
+      const invokeHandler = async (idempotencyKey?: string) => {
+        context.signal?.throwIfAborted();
+        const value = normalizeResult(
+          await tool.handler(structuredClone(args), {
+            ...context,
+            idempotencyKey,
+          }),
+        );
+        if (
+          !Array.isArray(value.content) ||
+          Buffer.byteLength(JSON.stringify(value)) > 8388608
+        )
+          throw Error("Invalid tool result");
+        return value;
+      };
+      let returned: McpToolResult;
+      if (tool.execution === "side-effect") {
+        const { approval, ledger } = await config.authorizeWrite!({
+          caller,
+          name,
+          args: structuredClone(args),
+          signal: context.signal,
+        });
+        context.signal?.throwIfAborted();
+        if (
+          ledger.durable !== true ||
+          !Number.isSafeInteger(approval.expiresAt) ||
+          approval.expiresAt <= Date.now()
+        )
+          throw Error("Invalid grant");
+        returned = await ledger.execute(
+          {
+            approval,
+            name,
+            fingerprint: toolFingerprint(name, args),
+            signal: context.signal,
+          },
+          invokeHandler,
+        );
+      } else if (tool.execution === "read-only")
+        returned = await invokeHandler();
+      else throw Error("Unclassified tool");
       // An `isError` result is a tool that works and said no.
       recordMcpSuccess("tools", name);
 
@@ -559,7 +621,10 @@ const runTool = async <Caller>(
     // Being out of credits is the caller's situation, not a broken tool.
     if (!(error instanceof McpFundingRequiredError))
       recordMcpFailure("tools", name, mcpErrorKind(error));
-    const detail = error instanceof Error ? error.message : "unknown error";
+    const detail =
+      tool.execution === "side-effect"
+        ? "Outcome requires review"
+        : "Request failed";
     payload = {
       id,
       jsonrpc: "2.0",
@@ -600,9 +665,17 @@ const toolsCallStreaming = <Caller>(
   sessions: SessionRegistry,
   canElicit: boolean,
   canElicitUrl: boolean,
+  requestSignal?: AbortSignal,
 ) => {
+  const disconnect = new AbortController();
+  const signal = requestSignal
+    ? AbortSignal.any([disconnect.signal, requestSignal])
+    : disconnect.signal;
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
+    cancel() {
+      disconnect.abort();
+    },
     async start(controller) {
       let open = true;
       const send = (message: unknown) => {
@@ -614,6 +687,7 @@ const toolsCallStreaming = <Caller>(
         }
       };
       const context: McpToolCallContext = {
+        signal,
         canElicit,
         canElicitUrl,
         elicit: async (request) => {
@@ -735,11 +809,7 @@ const toolsCall = async <Caller>(
         recordMcpSuccess("requests", "tools/call");
       } catch (error) {
         recordMcpFailure("requests", "tools/call", mcpErrorKind(error));
-        response = rpcError(
-          id,
-          JSONRPC_INTERNAL_ERROR,
-          error instanceof Error ? error.message : "Tool dispatch failed",
-        );
+        response = rpcError(id, JSONRPC_INTERNAL_ERROR, "Tool dispatch failed");
       }
       if (!meta.auditRecorded && !meta.auditDeferred) {
         const payload: unknown = await response.clone().json();
@@ -775,23 +845,43 @@ const toolsCallInner = async <Caller>(
     return rpcError(id, JSONRPC_INVALID_PARAMS, "tools/call needs a name");
   }
   const name = params.name;
-  const args = params.arguments ?? {};
+  const args = structuredClone(
+    params.arguments === undefined ? {} : params.arguments,
+  );
   if (config.beforeCall) {
-    const gate = await config.beforeCall({ args, caller, meta, name });
+    const gate = await config.beforeCall({
+      args: structuredClone(args),
+      caller,
+      meta,
+      name,
+    });
     if (gate) return errorResult(id, gate.block);
   }
   const tools = await config.tools({ caller, meta });
-  const tool = tools[name];
+  const tool = Object.hasOwn(tools, name) ? { ...tools[name]! } : undefined;
   // Scope-gated tools that the caller can't see are reported as unknown, so a
   // hidden tool is indistinguishable from one that doesn't exist.
   if (
     !tool ||
+    !classified(tool, config) ||
     !scopeAllows(tool, scopes) ||
     !agencyAllows(config, tool, scopes)
   ) {
     return rpcError(id, JSONRPC_INVALID_PARAMS, `Unknown tool: ${name}`);
   }
 
+  try {
+    context.requestSignal?.throwIfAborted();
+    if (!isRecord(args) || !validator.compile(tool.inputSchema)(args))
+      throw Error();
+    toolFingerprint(name, args);
+  } catch {
+    return rpcError(
+      id,
+      JSONRPC_INVALID_PARAMS,
+      "Invalid or cancelled tool call",
+    );
+  }
   meta.presentation = {
     appsEnabled: Boolean(config.apps),
     negotiated,
@@ -859,45 +949,83 @@ const toolsCallInner = async <Caller>(
     const taskStore = watchMcpTaskStore(tasks.store);
     await taskStore.save(task);
     meta.auditDeferred = true;
+    const controllers =
+      activeTasks.get(tasks.store) ?? new Map<string, AbortController>();
+    activeTasks.set(tasks.store, controllers);
+    const { taskId } = task;
     setTimeout(() => {
-      void runTool(
-        config,
-        caller,
-        scopes,
-        id,
-        name,
-        args,
-        meta,
-        tool,
-        noElicit,
-        true,
-      )
-        .then(async (payload) => {
+      void (async () => {
+        const control = new AbortController();
+        controllers.set(taskId, control);
+        let poll: ReturnType<typeof setInterval> | undefined;
+        try {
+          if (!(await taskStore.claim(taskId))) return;
+          let checking = false;
+          const check = async () => {
+            if (checking) return;
+            checking = true;
+            try {
+              const state = await taskStore.get(taskId);
+              if (!state || state.cancelRequested || state.status !== "working")
+                control.abort();
+            } catch {
+              control.abort();
+            } finally {
+              checking = false;
+            }
+          };
+          await check();
+          poll = setInterval(() => void check(), 250);
+          const payload = await runTool(
+            config,
+            caller,
+            scopes,
+            id,
+            name,
+            args,
+            meta,
+            tool,
+            { ...noElicit, signal: control.signal },
+            true,
+          );
           const result =
             isRecord(payload) && isRecord(payload.result)
               ? payload.result
               : { content: [], isError: true };
-          await taskStore.update(task.taskId, {
+          if (result.isError === true && tool.execution === "side-effect")
+            throw Error("Review");
+          await taskStore.update(taskId, {
             result,
-            status: result.isError === true ? "failed" : "completed",
+            statusMessage:
+              result.isError === true ? "Tool failed" : "Completed",
+            status:
+              result.isError === true
+                ? control.signal.aborted
+                  ? "cancelled"
+                  : "failed"
+                : "completed",
           });
-        })
-        .catch(async (error) => {
-          await taskStore.update(task.taskId, {
-            error: {
-              code: JSONRPC_INTERNAL_ERROR,
-              message: error instanceof Error ? error.message : "Task failed",
-            },
-            status: "failed",
-          });
-        })
-        .catch(() => {
-          // Nobody awaits this: an unreachable store must not crash the host.
-          console.error("[mcp] task result could not be saved", {
-            taskId: task.taskId,
-            traceId: meta.traceId,
-          });
-        });
+        } catch {
+          await taskStore.update(
+            taskId,
+            tool.execution === "side-effect"
+              ? {
+                  reviewRequired: true,
+                  statusMessage: "Outcome requires operator review",
+                }
+              : {
+                  status: "failed",
+                  error: {
+                    code: JSONRPC_INTERNAL_ERROR,
+                    message: "Task failed",
+                  },
+                },
+          );
+        } finally {
+          if (poll) clearInterval(poll);
+          controllers.delete(taskId);
+        }
+      })().catch(() => console.error("[mcp] Task storage unavailable"));
     }, 0);
 
     return nativeTasks
@@ -931,6 +1059,7 @@ const toolsCallInner = async <Caller>(
       sessions,
       session.canElicit,
       session.canElicitUrl ?? false,
+      context.requestSignal,
     );
   }
 
@@ -943,7 +1072,7 @@ const toolsCallInner = async <Caller>(
     args,
     meta,
     tool,
-    noElicit,
+    { ...noElicit, signal: context.requestSignal },
   );
 
   return new Response(JSON.stringify(payload), {
@@ -1010,6 +1139,12 @@ const tasksResult = async <Caller>(
   if (task === null)
     return rpcError(id, JSONRPC_INVALID_PARAMS, "Unknown task");
   while (task.status === "working" || task.status === "input_required") {
+    if (task.reviewRequired)
+      return rpcError(
+        id,
+        JSONRPC_INTERNAL_ERROR,
+        "Outcome requires operator review",
+      );
     if (signal?.aborted) {
       return rpcError(
         id,
@@ -1127,7 +1262,15 @@ const tasksCancel = async <Caller>(
   }
   const store = config.tasks && watchMcpTaskStore(config.tasks.store);
   await store?.cancel(task.taskId);
+  if (config.tasks)
+    activeTasks.get(config.tasks.store)?.get(task.taskId)?.abort();
   const cancelled = await store?.get(task.taskId);
+  if (cancelled?.cancelRequested && cancelled.status === "working")
+    return rpcError(
+      id,
+      JSONRPC_INVALID_PARAMS,
+      "Cancellation requested, outcome pending",
+    );
   return rpcResult(
     id,
     native && cancelled !== null && cancelled !== undefined

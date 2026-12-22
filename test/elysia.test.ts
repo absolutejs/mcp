@@ -14,6 +14,7 @@ const config: McpServerConfig<{ id: string }> = {
   tools: () => ({
     ping: {
       description: "Return pong",
+      execution: "read-only" as const,
       handler: () => "pong",
       inputSchema: { type: "object" },
     },

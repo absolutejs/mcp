@@ -194,6 +194,7 @@ describe("MCP commerce enforcement", () => {
         commerce: credits,
         description: "Open checkout",
         inputSchema: { type: "object" },
+        execution: "read-only" as const,
         handler: () => {
           onExecute();
           return "checkout";
@@ -202,6 +203,7 @@ describe("MCP commerce enforcement", () => {
       balance: {
         description: "Read balance",
         inputSchema: { type: "object" },
+        execution: "read-only" as const,
         handler: () => "0",
       },
     }),

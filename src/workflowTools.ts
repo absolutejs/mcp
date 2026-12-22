@@ -80,6 +80,7 @@ export const createWorkflowTools = (readers: {
         properties: {},
         additionalProperties: false,
       },
+      execution: "read-only" as const,
       handler: async (args) => {
         if (!isRecord(args) || Object.keys(args).length)
           throw Error("This tool takes no arguments");
@@ -104,6 +105,7 @@ export const createWorkflowTools = (readers: {
         required: ["operation", "maxCredits"],
         additionalProperties: false,
       },
+      execution: "read-only" as const,
       handler: async (args) => {
         if (
           !isRecord(args) ||

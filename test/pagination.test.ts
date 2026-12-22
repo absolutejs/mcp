@@ -13,6 +13,7 @@ const manyTools = () => {
   for (let index = 0; index < TOOL_COUNT; index += 1) {
     registry[`tool_${String(index).padStart(2, "0")}`] = {
       description: `tool ${index}`,
+      execution: "read-only" as const,
       handler: () => "ok",
       inputSchema: { type: "object" },
     };
@@ -103,6 +104,7 @@ describe("list pagination", () => {
       return (await handler(request)) ?? new Response("nf", { status: 404 });
     }) as typeof fetch;
     const client = createMcpClient({
+      authorizeTool: async () => ({ execution: "read-only" }),
       request: clientFetch,
       url: "https://example.test/mcp",
     });

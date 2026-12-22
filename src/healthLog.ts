@@ -212,6 +212,7 @@ export const watchMcpTaskStore = (store: McpTaskStore) => {
   const existing = watchedTaskStores.get(store);
   if (existing) return existing;
   const watched: McpTaskStore = {
+    claim: (id) => store.claim(id),
     cancel: (taskId) =>
       watchMcpOperation("tasks", "cancel", () => store.cancel(taskId)),
     get: (taskId) =>

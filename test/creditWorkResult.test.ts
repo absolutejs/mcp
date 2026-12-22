@@ -112,6 +112,7 @@ test("wire dispatch preserves the complete result for a structured-only host", a
       saved: {
         description: "Read saved work",
         inputSchema: { type: "object" },
+        execution: "read-only" as const,
         handler: () =>
           createCreditWorkResult("work-1", {
             ...snapshot,
@@ -147,6 +148,11 @@ test("routine saved work keeps accounting in metadata; billing views opt in", ()
   const routine = createCreditWorkResult("work", work);
   expect(routine.structuredContent).not.toHaveProperty("maxCredits");
   expect(routine.structuredContent).not.toHaveProperty("creditsCharged");
-  expect(routine._meta).toEqual({ "absolutejs/accounting": { maxCredits: 12, creditsCharged: 4 } });
-  expect(createCreditWorkResult("work", work, { includeAccounting: true }).structuredContent).toMatchObject({ maxCredits: 12, creditsCharged: 4 });
+  expect(routine._meta).toEqual({
+    "absolutejs/accounting": { maxCredits: 12, creditsCharged: 4 },
+  });
+  expect(
+    createCreditWorkResult("work", work, { includeAccounting: true })
+      .structuredContent,
+  ).toMatchObject({ maxCredits: 12, creditsCharged: 4 });
 });

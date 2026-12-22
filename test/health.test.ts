@@ -33,6 +33,7 @@ const checker = (options: Parameters<typeof createMcpHealthChecks>[0] = {}) => {
 
 const tool = (handler: McpTool["handler"]): McpTool => ({
   description: "Test tool",
+  execution: "read-only" as const,
   handler,
   inputSchema: { type: "object" },
 });
@@ -429,6 +430,7 @@ describe("audit and commerce", () => {
 describe("remote servers", () => {
   const remote = (answer: () => Response) =>
     createMcpClient({
+      authorizeTool: async () => ({ execution: "read-only" }),
       request: (async () => answer()) as unknown as typeof fetch,
       url: "https://tools.customer.test/mcp",
     });
@@ -468,10 +470,11 @@ describe("remote servers", () => {
     let answer = () => new Response("", { status: 404 });
     const client = remote(() => answer());
     await times(3, () => swallow(() => client.listTools()));
+    let seq = 3;
     answer = () =>
       Response.json({
         error: { code: -32602, message: "Unknown tool" },
-        id: 1,
+        id: ++seq,
         jsonrpc: "2.0",
       });
     await times(3, () => swallow(() => client.listTools()));

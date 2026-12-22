@@ -49,6 +49,7 @@ export const createBillingReportTools = (readers: {
       properties: {},
       additionalProperties: false,
     },
+    execution: "read-only" as const,
     handler: async (input) => {
       empty(input);
       const status = projectBillingStatus(await readers.status());
@@ -78,6 +79,7 @@ export const createBillingReportTools = (readers: {
       },
       additionalProperties: false,
     },
+    execution: "read-only" as const,
     handler: async (input) => {
       const request = parseReceiptPage(input);
       const page = projectReceiptPage(
@@ -107,6 +109,7 @@ export const createBillingReportTools = (readers: {
       },
       additionalProperties: false,
     },
+    execution: "read-only" as const,
     handler: async (input) => {
       const range = parseUsageRange(input, readers.now?.());
       const usage = projectUsageReport(await readers.usage(range), range);
@@ -146,6 +149,7 @@ export const createBillingManagementTool = (destination: string) => {
       properties: {},
       additionalProperties: false,
     },
+    execution: "read-only" as const,
     handler: async (input: unknown) => {
       empty(input);
       return result(

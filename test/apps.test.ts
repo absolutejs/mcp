@@ -48,6 +48,7 @@ const config = (): McpServerConfig<string> => ({
         description: "Report",
         annotations: { readOnlyHint: true },
         inputSchema: { type: "object" },
+        execution: "read-only" as const,
         handler: () => ({
           content: [{ type: "text", text: "3 credits" }],
           structuredContent: { remaining: 3 },
@@ -177,6 +178,7 @@ test("UI resource reads recheck scope and commerce after discovery", async () =>
           categories: ["usage_credits"],
         },
         inputSchema: { type: "object" },
+        execution: "read-only" as const,
         handler: () => "never",
       },
       uri,
@@ -197,6 +199,7 @@ test("UI resource reads recheck scope and commerce after discovery", async () =>
         description: "Report",
         scope: blocked ? "admin" : "read",
         inputSchema: { type: "object" },
+        execution: "read-only" as const,
         handler: () => "ok",
       },
       uri,
@@ -256,6 +259,7 @@ test("billing templates are reusable offline resources and decorators retain too
     },
     annotations: { readOnlyHint: true },
     inputSchema: { type: "object" },
+    execution: "read-only" as const,
     handler: () => "ok",
   };
   const decorated = apps.decorateTools({ get_billing_status: tool });
@@ -272,6 +276,7 @@ test("billing templates are reusable offline resources and decorators retain too
 test("package client advertises Apps only when enabled and preserves remote UI metadata", async () => {
   const handler = createMcpHandler(config());
   const client = createMcpClient({
+    authorizeTool: async () => ({ execution: "read-only" }),
     apps: true,
     url: "https://service.test/mcp",
     headers: { authorization: "Bearer good" },

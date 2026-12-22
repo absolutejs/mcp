@@ -187,6 +187,7 @@ export const createActionWorkflowTools = (adapter: {
       },
       description:
         "Read the exact recipients, subject, message, action-specific details, consequences, revision and expiry of one owned pending action. No approval or send. For prepaid approval supply the user-chosen maxCredits and show its hold/charge limit along with the complete review before asking for approval.",
+      execution: "read-only" as const,
       handler: async (args) => {
         if (
           !isRecord(args) ||
@@ -214,6 +215,7 @@ export const createActionWorkflowTools = (adapter: {
       inputSchema,
       description:
         "Read durable status of an owned action. No work starts or retries; unknown means reconcile before any resend. Available at zero credits.",
+      execution: "read-only" as const,
       handler: readJob,
     },
     resume_action_job: {
@@ -221,6 +223,7 @@ export const createActionWorkflowTools = (adapter: {
       inputSchema,
       description:
         "Resume tracking an existing action by reopening its saved durable status after leaving chat. This only reads: it never restarts, resends, retries or changes the job. Unknown outcomes must be reconciled; never create a new action to bypass them.",
+      execution: "read-only" as const,
       handler: readJob,
     },
     ...(adapter.confirm
@@ -255,6 +258,7 @@ export const createActionWorkflowTools = (adapter: {
             },
             description:
               "Approve and queue exactly the reviewed version of an outbound action, only after the user explicitly approves its complete recipients, message, action-specific details, consequences and any maxCredits reservation. Echo the reviewed maxCredits exactly. This may SEND outside the service. Do not call on render, inference or automatic retry. Stale/expired/already-decided approvals fail; use get_action_job after an uncertain response.",
+            execution: "side-effect" as const,
             handler: async (args: unknown) => {
               if (
                 !isRecord(args) ||

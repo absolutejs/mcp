@@ -44,6 +44,7 @@ const fixture = () => {
           scope: "read",
           description: "Account report",
           inputSchema: { type: "object" },
+          execution: "read-only" as const,
           handler: () => {
             calls.push(caller);
             return caller;
@@ -155,6 +156,7 @@ test("a terminated session produces typed 404 and explicit reinitialization uses
   const f = fixture();
   const initializeHeaders: (string | null)[] = [];
   const client = createMcpClient({
+    authorizeTool: async () => ({ execution: "read-only" }),
     url,
     apps: true,
     headers: { authorization: "Bearer alice" },
@@ -184,6 +186,7 @@ test("a terminated session produces typed 404 and explicit reinitialization uses
 test("explicit initialization discards an existing session before reconnecting", async () => {
   const f = fixture();
   const client = createMcpClient({
+    authorizeTool: async () => ({ execution: "read-only" }),
     url,
     apps: true,
     headers: { authorization: "Bearer alice" },
@@ -226,6 +229,7 @@ test("HTTP failures retain their status and JSON-RPC error code without requirin
     JSON.stringify({ error: { code: -32000, message: "Try later" } }),
   ]) {
     const client = createMcpClient({
+      authorizeTool: async () => ({ execution: "read-only" }),
       url,
       request: async () => new Response(body, { status: 503 }),
     });

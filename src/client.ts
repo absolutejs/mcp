@@ -1,3 +1,5 @@
+import { toolFingerprint } from "./toolBinding";
+import type { ToolApproval, ToolLedger } from "@absolutejs/reliability";
 import { MCP_APP_MIME } from "./apps";
 // A minimal MCP CLIENT for talking to a remote server over streamable HTTP.
 // Stateless-friendly but also carries a session id + protocol-version header if
@@ -40,10 +42,25 @@ export class McpClientError extends Error {
 }
 
 export type McpClientOptions = {
+  authorizeTool?: (request: {
+    url: string;
+    name: string;
+    args: unknown;
+    task?: { ttl?: number };
+    signal?: AbortSignal;
+  }) => Promise<
+    | { execution: "read-only" }
+    | {
+        execution: "side-effect";
+        approval: ToolApproval;
+        ledger: ToolLedger<McpToolResult | McpRemoteTask>;
+      }
+  >;
+
   /** Advertise only when this host implements a sandboxed MCP Apps renderer. */
   apps?: boolean;
   /** Dynamic OAuth/DPoP provider. It may answer a 401 by completing discovery,
-   *  incremental authorization, or refresh; the request is retried once. */
+   *  incremental authorization, or refresh. Only discovery and polling may retry. */
   authorization?: McpAuthorizationProvider;
   clientInfo?: { name: string; version: string };
   /** Answer a server's `elicitation/create` — a question for the USER, asked
@@ -94,11 +111,15 @@ export type McpInitializeResult = {
 };
 
 export type McpClient = {
-  callTool: (name: string, args?: unknown) => Promise<McpToolResult>;
+  callTool: (
+    name: string,
+    args?: unknown,
+    signal?: AbortSignal,
+  ) => Promise<McpToolResult>;
   callToolAsTask: (
     name: string,
     args?: unknown,
-    options?: { ttl?: number },
+    options?: { ttl?: number; signal?: AbortSignal },
   ) => Promise<McpRemoteTask>;
   cancelTask: (taskId: string) => Promise<McpRemoteTask>;
   getTask: (taskId: string) => Promise<McpRemoteTask>;
@@ -111,111 +132,114 @@ export type McpClient = {
   readResource: (uri: string) => Promise<unknown>;
 };
 
-/** Streamable-HTTP servers may answer a POST with a single JSON object OR an SSE
- *  stream carrying `data:` lines. Pull the JSON-RPC response out of either. */
-const parseBody = async (response: Response, maxBytes: number) => {
-  const text = await response.text();
-  if (maxBytes > 0 && text.length > maxBytes) {
-    throw new McpClientError("Response exceeded the size cap", {
-      status: response.status,
-    });
-  }
-  const contentType = response.headers.get("content-type") ?? "";
-  if (!contentType.includes("text/event-stream")) {
-    return JSON.parse(text) as unknown;
-  }
-  // Take the last `data:` payload that parses as a JSON-RPC response.
-  const messages = text
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("data:"))
-    .map((line) => line.slice("data:".length).trim())
-    .filter((chunk) => chunk.length > 0);
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    try {
-      const parsed: unknown = JSON.parse(messages[index] ?? "");
-      if (isRecord(parsed) && ("result" in parsed || "error" in parsed)) {
-        return parsed;
-      }
-    } catch {
-      // keep scanning earlier frames
-    }
-  }
-  throw new McpClientError("No JSON-RPC response in the event stream");
-};
-
-/** Read an SSE stream FRAME BY FRAME, answering the server's questions as they
- *  arrive and returning the JSON-RPC response when it lands.
- *
- *  This has to be incremental. Buffering the whole body first (the obvious
- *  implementation) DEADLOCKS the moment a server elicits: it won't send the
- *  tool result until we answer, and we'd never answer until the body ended. */
-const consumeSseStream = async (
+async function readReply(
   response: Response,
-  maxBytes: number,
-  onRequest: (message: Record<string, unknown>) => Promise<void>,
-) => {
+  max: number,
+  signal: AbortSignal,
+  onRequest?: (message: Record<string, unknown>) => Promise<void>,
+) {
   const reader = response.body?.getReader();
-  if (!reader) throw new McpClientError("The event stream had no body");
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let seen = 0;
-
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    seen += value?.length ?? 0;
-    if (maxBytes > 0 && seen > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new McpClientError("Response exceeded the size cap");
-    }
-    buffer += decoder.decode(value, { stream: true });
-    const frames = buffer.split("\n\n");
-    buffer = frames.pop() ?? "";
-    for (const frame of frames) {
-      const line = frame
-        .split(/\r?\n/)
-        .find((entry) => entry.startsWith("data:"));
-      if (!line) continue;
-      const parsed: unknown = JSON.parse(line.slice("data:".length).trim());
-      if (!isRecord(parsed)) continue;
-      // A message with a method is the SERVER asking US something.
-      if (typeof parsed.method === "string") {
-        await onRequest(parsed);
-        continue;
+  if (!reader) throw new McpClientError("Missing response body");
+  const stop = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  let buffer = "",
+    seen = 0,
+    records = 0;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) {
+        buffer += decoder.decode();
+        if (onRequest) throw new McpClientError("Incomplete MCP stream");
+        return JSON.parse(buffer) as unknown;
       }
-      if ("result" in parsed || "error" in parsed) {
-        await reader.cancel().catch(() => undefined);
-
-        return parsed;
+      seen += value.byteLength;
+      if (seen > max)
+        throw new McpClientError("Response exceeded the size cap");
+      buffer += decoder.decode(value, { stream: true });
+      if (!onRequest) continue;
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? "";
+      for (const frame of frames) {
+        if (++records > 65536) throw new McpClientError("Too many MCP records");
+        const lines = frame
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5).trimStart());
+        if (!lines.length) continue;
+        const msg = JSON.parse(lines.join("\n"));
+        if (!isRecord(msg) || msg.jsonrpc !== "2.0")
+          throw new McpClientError("Malformed MCP frame");
+        if (typeof msg.method === "string") {
+          signal.throwIfAborted();
+          await onRequest(msg);
+          continue;
+        }
+        return msg;
       }
     }
+  } catch (error) {
+    if (error instanceof McpClientError || signal.aborted) throw error;
+    throw new McpClientError("Invalid MCP response");
+  } finally {
+    signal.removeEventListener("abort", stop);
+    stop();
+    reader.releaseLock();
   }
-
-  throw new McpClientError("No JSON-RPC response in the event stream");
-};
-
+}
+function toolResult(value: unknown) {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.content) ||
+    (value.isError !== undefined && typeof value.isError !== "boolean") ||
+    value.content.some(
+      (x) =>
+        !isRecord(x) ||
+        typeof x.type !== "string" ||
+        (x.type === "text" && typeof x.text !== "string"),
+    )
+  )
+    throw new McpClientError("Malformed MCP tool result");
+  return value as McpToolResult;
+}
 export const createMcpClient = (options: McpClientOptions): McpClient => {
-  const doFetch = options.request ?? fetch;
-  const host = URL.canParse(options.url)
-    ? new URL(options.url).host
-    : "invalid";
+  const url = options.url;
+  const transport = options.request ?? fetch;
+  const doFetch = (url: string, init: RequestInit) =>
+    transport(url, { ...init, redirect: "error" });
+  const host = URL.canParse(url) ? new URL(url).host : "invalid";
   /** The request itself failing is the remote server's (or the network's). */
   const send = async (init: RequestInit) => {
     try {
-      return await doFetch(options.url, init);
+      return await doFetch(url, init);
     } catch (error) {
       recordMcpFailure("remote", host, "network");
-      throw error;
+      if (error instanceof McpClientError) throw error;
+      throw new McpClientError("MCP request failed");
     }
   };
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const maxBytes = options.maxResponseBytes ?? 0;
+  const maxBytes = options.maxResponseBytes ?? 8388608;
+  if (
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes < 1 ||
+    maxBytes > 67108864 ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > 2147483647
+  )
+    throw new McpClientError("Invalid MCP client limits");
   let protocolVersion = options.protocolVersion ?? DEFAULT_PROTOCOL;
   let sessionId: string | null = null;
   let nextId = 1;
 
   const authorizationHeaders = (method: string) =>
-    options.authorization?.headers({ method, url: options.url }) ?? {};
+    options.authorization?.headers({ method, url: url }) ?? {};
 
   /** Send a JSON-RPC RESPONSE back to the server (the answer to something it
    *  asked). Its own POST, per the transport — 202, no body. */
@@ -227,7 +251,7 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
       ...(await authorizationHeaders("POST")),
     };
     if (sessionId !== null) headers["mcp-session-id"] = sessionId;
-    await doFetch(options.url, {
+    await doFetch(url, {
       body: JSON.stringify({ id, jsonrpc: "2.0", result }),
       headers,
       method: "POST",
@@ -268,23 +292,39 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
     );
   };
 
-  const readPayload = async (response: Response, isStream: boolean) => {
+  const readPayload = async (
+    response: Response,
+    isStream: boolean,
+    signal: AbortSignal,
+  ) => {
     try {
-      return isStream
-        ? await consumeSseStream(response, maxBytes, answerServer)
-        : await parseBody(response, maxBytes);
+      return await readReply(
+        response,
+        maxBytes,
+        signal,
+        isStream ? answerServer : undefined,
+      );
     } catch (error) {
       // The host's own `onElicit` also runs in here; its errors aren't theirs.
       const kind = mcpErrorKind(error);
       if (kind === "network") recordMcpFailure("remote", host, kind);
       else if (error instanceof McpClientError || error instanceof SyntaxError)
         recordMcpFailure("remote", host, "malformed");
-      throw error;
+      if (error instanceof McpClientError) throw error;
+      throw new McpClientError("MCP request failed");
     }
   };
 
-  const rpc = async (method: string, params?: unknown) => {
+  const rpc = async (
+    method: string,
+    params?: unknown,
+    external?: AbortSignal,
+  ) => {
     const controller = new AbortController();
+    const signal = external
+      ? AbortSignal.any([external, controller.signal])
+      : controller.signal;
+    signal.throwIfAborted();
     const timer = setTimeout(() => {
       controller.abort();
     }, timeoutMs);
@@ -297,8 +337,10 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
         ...(await authorizationHeaders("POST")),
       };
       if (sessionId !== null) headers["mcp-session-id"] = sessionId;
+      signal.throwIfAborted();
+      const id = nextId++;
       const requestBody = JSON.stringify({
-        id: nextId++,
+        id,
         jsonrpc: "2.0",
         method,
         ...(params === undefined ? {} : { params }),
@@ -307,24 +349,38 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
         body: requestBody,
         headers,
         method: "POST",
-        signal: controller.signal,
+        signal,
       });
-      if (response.status === 401 && options.authorization?.onUnauthorized) {
+      if (
+        response.status === 401 &&
+        [
+          "initialize",
+          "ping",
+          "tools/list",
+          "resources/list",
+          "prompts/list",
+          "tasks/get",
+          "tasks/list",
+        ].includes(method) &&
+        options.authorization?.onUnauthorized
+      ) {
         const retry = await options.authorization.onUnauthorized({
           method: "POST",
           response,
-          url: options.url,
+          url: url,
         });
+        void response.body?.cancel().catch(() => {});
         if (retry) {
           response = await send({
             body: requestBody,
             headers: { ...headers, ...(await authorizationHeaders("POST")) },
             method: "POST",
-            signal: controller.signal,
+            signal,
           });
         }
       }
       if (response.status === 401) {
+        void response.body?.cancel().catch(() => {});
         recordMcpFailure("remote", host, mcpStatusKind(response.status));
         throw new McpClientError("The MCP server rejected the credentials", {
           status: 401,
@@ -343,37 +399,42 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
         ) {
           sessionId = null;
         }
-        const failure: unknown = await parseBody(response, maxBytes).catch(
-          () => null,
-        );
-        const error =
-          isRecord(failure) && isRecord(failure.error) ? failure.error : null;
+        const failure = await readReply(
+          response,
+          Math.min(65536, maxBytes),
+          signal,
+        ).catch(() => undefined);
+        const code =
+          isRecord(failure) &&
+          isRecord(failure.error) &&
+          typeof failure.error.code === "number"
+            ? failure.error.code
+            : undefined;
         throw new McpClientError(
-          typeof error?.message === "string"
-            ? error.message
-            : `MCP HTTP request failed (${response.status})`,
-          {
-            status: response.status,
-            code: typeof error?.code === "number" ? error.code : undefined,
-          },
+          "MCP HTTP request failed (" + response.status + ")",
+          { status: response.status, code },
         );
       }
       const captured = response.headers.get("mcp-session-id");
-      if (captured) sessionId = captured;
+
       const isStream = (response.headers.get("content-type") ?? "").includes(
         "text/event-stream",
       );
-      const payload = await readPayload(response, isStream);
-      if (!isRecord(payload)) {
+      const payload = await readPayload(response, isStream, signal);
+      if (
+        !isRecord(payload) ||
+        payload.id !== id ||
+        payload.jsonrpc !== "2.0" ||
+        "error" in payload === "result" in payload ||
+        ("error" in payload && !isRecord(payload.error))
+      ) {
         recordMcpFailure("remote", host, "malformed");
         throw new McpClientError("Malformed JSON-RPC response");
       }
+      if (captured) sessionId = captured;
       recordMcpSuccess("remote", host);
       if (isRecord(payload.error)) {
-        const message =
-          typeof payload.error.message === "string"
-            ? payload.error.message
-            : "MCP error";
+        const message = "Remote MCP request failed";
         const code =
           typeof payload.error.code === "number"
             ? payload.error.code
@@ -396,7 +457,7 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
       ...(await authorizationHeaders("POST")),
     };
     if (sessionId !== null) headers["mcp-session-id"] = sessionId;
-    await doFetch(options.url, {
+    await doFetch(url, {
       body: JSON.stringify({ jsonrpc: "2.0", method }),
       headers,
       method: "POST",
@@ -487,15 +548,58 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
     return collected;
   };
 
-  const callTool = async (name: string, args?: unknown) => {
-    const result = await rpc("tools/call", { arguments: args ?? {}, name });
-    if (isRecord(result) && Array.isArray(result.content)) {
-      return result as McpToolResult;
+  const executeTool = async (
+    name: string,
+    args: unknown,
+    signal?: AbortSignal,
+    task?: { ttl?: number },
+  ) => {
+    signal?.throwIfAborted();
+    const input = structuredClone(args === undefined ? {} : args);
+    if (!isRecord(input) || !options.authorizeTool)
+      throw new McpClientError("Host tool policy required");
+    const fingerprint = toolFingerprint(name, [url, input, task ?? null]);
+    if (!name.trim() || new TextEncoder().encode(fingerprint).length > 1048576)
+      throw new McpClientError("Invalid MCP tool request");
+    try {
+      const policy = await options.authorizeTool({
+        name,
+        args: structuredClone(input),
+        url,
+        task: structuredClone(task),
+        signal,
+      });
+      const run = async () => {
+        signal?.throwIfAborted();
+        const result = await rpc(
+          "tools/call",
+          { arguments: input, name, task },
+          signal,
+        );
+        return task
+          ? taskFrom(isRecord(result) ? result.task : undefined)
+          : toolResult(result);
+      };
+      signal?.throwIfAborted();
+      if (policy.execution === "read-only") return await run();
+      if (
+        policy.execution !== "side-effect" ||
+        policy.ledger.durable !== true ||
+        !Number.isSafeInteger(policy.approval.expiresAt) ||
+        policy.approval.expiresAt <= Date.now()
+      )
+        throw Error();
+      return await policy.ledger.execute(
+        { name, signal, approval: policy.approval, fingerprint },
+        run,
+      );
+    } catch (error) {
+      if (error instanceof McpClientError) throw error;
+      throw new McpClientError("MCP tool outcome unconfirmed");
     }
-
-    return { content: [], isError: false };
   };
-
+  const callTool = async (name: string, args?: unknown, signal?: AbortSignal) =>
+    toolResult(await executeTool(name, args, signal));
   const taskFrom = (value: unknown): McpRemoteTask => {
     if (!isRecord(value) || typeof value.taskId !== "string") {
       throw new McpClientError("Malformed MCP task response");
@@ -506,16 +610,17 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
   const callToolAsTask = async (
     name: string,
     args?: unknown,
-    options: { ttl?: number } = {},
+    options: { ttl?: number; signal?: AbortSignal } = {},
   ) => {
-    const result = await rpc("tools/call", {
-      arguments: args ?? {},
-      name,
-      task: options.ttl === undefined ? {} : { ttl: options.ttl },
-    });
-    return taskFrom(isRecord(result) ? result.task : undefined);
+    return taskFrom(
+      await executeTool(
+        name,
+        args,
+        options.signal,
+        options.ttl === undefined ? {} : { ttl: options.ttl },
+      ),
+    );
   };
-
   const getTask = async (taskId: string) =>
     taskFrom(await rpc("tasks/get", { taskId }));
 
@@ -527,7 +632,7 @@ export const createMcpClient = (options: McpClientOptions): McpClient => {
     if (!isRecord(result) || !Array.isArray(result.content)) {
       throw new McpClientError("Malformed MCP task result");
     }
-    return result as McpToolResult;
+    return toolResult(result);
   };
 
   const listTasks = async () => {

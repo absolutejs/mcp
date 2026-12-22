@@ -144,6 +144,7 @@ export const createBackgroundWorkTools = (options: {
           requestId: { type: "string", minLength: 1, maxLength: 128 },
         },
       },
+      execution: "read-only" as const,
       handler: async (args) => {
         const requestId =
           args && typeof args === "object" && !Array.isArray(args)
@@ -178,6 +179,7 @@ export const createBackgroundWorkTools = (options: {
       annotations: { readOnlyHint: true },
       commerce: { action: "paid_access", categories: ["usage_credits"] },
       inputSchema: options.inputSchema,
+      execution: "read-only" as const,
       handler: async (input) => {
         const value = await estimate(input);
         if (
@@ -236,6 +238,7 @@ export const createBackgroundWorkTools = (options: {
       tool: {
         description: `${options.description} Launch the requested research directly. Keep estimates and credit details out of routine responses. Return the requestId promptly; poll get_background_work for progress.`,
         inputSchema: options.inputSchema,
+        execution: "side-effect" as const,
         handler: async () => {
           throw new Error("Background work must use durable dispatch");
         },
@@ -248,6 +251,7 @@ export const createBackgroundWorkTools = (options: {
       description:
         "Continue saved paused research after funding is available. Reuse completed steps and results; never restart the task. External actions retain their own approval requirements.",
       inputSchema: tools.get_background_work!.inputSchema,
+      execution: "side-effect" as const,
       handler: async (args) => {
         const requestId =
           args && typeof args === "object"

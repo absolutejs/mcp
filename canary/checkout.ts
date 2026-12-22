@@ -47,6 +47,17 @@ export function createCheckoutCanary(origin: string, now = () => Date.now()) {
   const handler = createMcpHandler({
     issuer: "http://127.0.0.1:4428",
     path: "/mcp",
+    // Synthetic checkout only. No external provider or real effects.
+    authorizeWrite: async () => ({
+      approval: {
+        tenant: "fixture",
+        account: "fixture",
+        businessKey: "synthetic",
+        authorizationId: crypto.randomUUID(),
+        expiresAt: Date.now() + 60000,
+      },
+      ledger: { durable: true, execute: async (_, run) => run("synthetic") },
+    }),
     serverInfo: { name: "absolute-checkout-canary", version: "1" },
     authorize: async () => ({
       ok: true,

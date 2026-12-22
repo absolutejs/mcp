@@ -6,13 +6,28 @@ export const createMemoryMcpTaskStore = (): McpTaskStore => {
   const tasks = new Map<string, McpTask>();
 
   return {
+    claim(id) {
+      const task = tasks.get(id);
+      if (
+        !task ||
+        task.status !== "working" ||
+        task.started ||
+        task.cancelRequested
+      )
+        return false;
+      task.started = true;
+      return true;
+    },
     cancel: (taskId) => {
       const task = tasks.get(taskId);
-      if (task === undefined) return;
+      if (!task || ["cancelled", "completed", "failed"].includes(task.status))
+        return;
       tasks.set(taskId, {
         ...task,
         lastUpdatedAt: new Date().toISOString(),
-        status: "cancelled",
+        ...(task.started
+          ? { cancelRequested: true, statusMessage: "Cancellation requested" }
+          : { status: "cancelled" as const }),
       });
     },
     get: (taskId) => {
@@ -51,7 +66,17 @@ export const createMemoryMcpTaskStore = (): McpTaskStore => {
 
 export const publicMcpTask = ({ authorizationKey, ...task }: McpTask) => {
   void authorizationKey;
-  const { error, inputRequests, pollIntervalMs, result, ttlMs, ...rest } = task;
+  const {
+    started,
+    cancelRequested,
+    reviewRequired,
+    error,
+    inputRequests,
+    pollIntervalMs,
+    result,
+    ttlMs,
+    ...rest
+  } = task;
   void error;
   void inputRequests;
   void result;
