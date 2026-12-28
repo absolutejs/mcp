@@ -115,7 +115,7 @@
     "canary:checkout": "bun canary/checkout.ts"
   },
   "types": "./dist/src/index.d.ts",
-  "version": "0.38.0",
+  "version": "0.38.1",
   "peerDependenciesMeta": {
     "@absolutejs/health": {
       "optional": true

@@ -459,6 +459,21 @@ Options: `windowMs` (5 min), `failAfter` (3), `stuckAfterMs` (10 min), `graceMs`
 `nameRemoteServers`, `exclude`, and `describe` to change any check's title,
 impact, audience, group or summary.
 
+## Apps that may not create schemas
+
+On a shared database an app usually owns one schema and may not make more. Pass
+a prefix instead of a schema name, to the SQL and to every store:
+
+```ts
+const tables = { prefix: "mcp" };
+
+mcpPostgresSchemaSql(tables);
+// and `namespace: tables` when you create a store
+```
+
+The tables are then made in the connection's own schema, as `mcp_…`. A prefix
+is at most 16 lowercase letters, digits and underscores.
+
 ## License
 
 Business Source License 1.1 — see [LICENSE](./LICENSE). Converts to Apache 2.0
