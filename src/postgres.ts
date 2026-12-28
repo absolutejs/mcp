@@ -1,3 +1,4 @@
+import { tablesOf, type McpTables } from "./tables";
 import type { McpSessionStore, McpTask, McpTaskStore } from "./types";
 
 export type McpSqlResult<Row> = {
@@ -12,16 +13,9 @@ export type McpSqlClient = {
   ) => Promise<McpSqlResult<Row>>;
 };
 
-const namespaceOf = (namespace: string) => {
-  if (!/^[a-z_][a-z0-9_]*$/.test(namespace))
-    throw new Error("MCP PostgreSQL namespace must be a simple identifier");
-  return namespace;
-};
-
-const legacyMcpPostgresSchemaSql = (namespace = "mcp") => {
-  const ns = namespaceOf(namespace);
-  return `CREATE SCHEMA IF NOT EXISTS ${ns};
-CREATE TABLE IF NOT EXISTS ${ns}.tasks (
+const legacyMcpPostgresSchemaSql = (namespace: McpTables = "mcp") => {
+  const { at, create, own } = tablesOf(namespace);
+  return `${create}CREATE TABLE IF NOT EXISTS ${at}tasks (
   task_id text PRIMARY KEY,
   authorization_key text NOT NULL,
   status text NOT NULL CHECK (status IN ('working','input_required','completed','failed','cancelled')),
@@ -30,9 +24,9 @@ CREATE TABLE IF NOT EXISTS ${ns}.tasks (
   expires_at timestamptz,
   data jsonb NOT NULL
 );
-CREATE INDEX IF NOT EXISTS tasks_authorization_updated_idx ON ${ns}.tasks (authorization_key, updated_at DESC);
-CREATE INDEX IF NOT EXISTS tasks_expiry_idx ON ${ns}.tasks (expires_at) WHERE expires_at IS NOT NULL;
-CREATE TABLE IF NOT EXISTS ${ns}.sessions (
+CREATE INDEX IF NOT EXISTS ${own}tasks_authorization_updated_idx ON ${at}tasks (authorization_key, updated_at DESC);
+CREATE INDEX IF NOT EXISTS ${own}tasks_expiry_idx ON ${at}tasks (expires_at) WHERE expires_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS ${at}sessions (
   session_id text PRIMARY KEY,
   can_elicit boolean NOT NULL,
   can_elicit_url boolean NOT NULL DEFAULT false,
@@ -40,19 +34,19 @@ CREATE TABLE IF NOT EXISTS ${ns}.sessions (
   last_seen_at timestamptz NOT NULL DEFAULT now(),
   expires_at timestamptz NOT NULL
 );
-ALTER TABLE ${ns}.sessions ADD COLUMN IF NOT EXISTS can_elicit_url boolean NOT NULL DEFAULT false;
-CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON ${ns}.sessions (expires_at);`;
+ALTER TABLE ${at}sessions ADD COLUMN IF NOT EXISTS can_elicit_url boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS ${own}sessions_expiry_idx ON ${at}sessions (expires_at);`;
 };
 
 /** Immutable migration entries keep existing Agent journal digests stable. */
-export const mcpPostgresMigrations = (namespace = "mcp") => [
+export const mcpPostgresMigrations = (namespace: McpTables = "mcp") => [
   { id: "mcp@0.10.1", sql: legacyMcpPostgresSchemaSql(namespace) },
   {
     id: "mcp@0.17.0",
-    sql: `ALTER TABLE ${namespaceOf(namespace)}.sessions ADD COLUMN IF NOT EXISTS can_render_ui boolean NOT NULL DEFAULT false;`,
+    sql: `ALTER TABLE ${tablesOf(namespace).at}sessions ADD COLUMN IF NOT EXISTS can_render_ui boolean NOT NULL DEFAULT false;`,
   },
 ];
-export const mcpPostgresSchemaSql = (namespace = "mcp") =>
+export const mcpPostgresSchemaSql = (namespace: McpTables = "mcp") =>
   mcpPostgresMigrations(namespace)
     .map((entry) => entry.sql)
     .join("\n");
@@ -65,14 +59,14 @@ export const createPostgresMcpTaskStore = ({
   now = () => new Date(),
 }: {
   client: McpSqlClient;
-  namespace?: string;
+  namespace?: McpTables;
   now?: () => Date;
 }): McpTaskStore => {
-  const ns = namespaceOf(namespace);
+  const { at } = tablesOf(namespace);
   return {
     claim: async (taskId) => {
       const result = await client.query(
-        `UPDATE ${ns}.tasks SET data=data || '{"started":true}'::jsonb WHERE task_id=$1 AND status='working' AND NOT (data ? 'started') AND (expires_at IS NULL OR expires_at>$2::timestamptz) RETURNING task_id`,
+        `UPDATE ${at}tasks SET data=data || '{"started":true}'::jsonb WHERE task_id=$1 AND status='working' AND NOT (data ? 'started') AND (expires_at IS NULL OR expires_at>$2::timestamptz) RETURNING task_id`,
         [taskId, now().toISOString()],
       );
       return result.rows.length === 1;
@@ -80,7 +74,7 @@ export const createPostgresMcpTaskStore = ({
     cancel: async (taskId) => {
       const updatedAt = now().toISOString();
       await client.query(
-        `UPDATE ${ns}.tasks SET status = CASE WHEN data ? 'started' THEN status ELSE 'cancelled' END, updated_at = $2::timestamptz, data = data || CASE WHEN data ? 'started' THEN '{"cancelRequested":true,"statusMessage":"Cancellation requested"}'::jsonb ELSE $3::jsonb END WHERE task_id = $1 AND status NOT IN ('cancelled','completed','failed')`,
+        `UPDATE ${at}tasks SET status = CASE WHEN data ? 'started' THEN status ELSE 'cancelled' END, updated_at = $2::timestamptz, data = data || CASE WHEN data ? 'started' THEN '{"cancelRequested":true,"statusMessage":"Cancellation requested"}'::jsonb ELSE $3::jsonb END WHERE task_id = $1 AND status NOT IN ('cancelled','completed','failed')`,
         [
           taskId,
           updatedAt,
@@ -91,14 +85,14 @@ export const createPostgresMcpTaskStore = ({
     get: async (taskId) =>
       (
         await client.query<TaskRow>(
-          `SELECT data FROM ${ns}.tasks WHERE task_id = $1 AND (expires_at IS NULL OR expires_at > $2::timestamptz)`,
+          `SELECT data FROM ${at}tasks WHERE task_id = $1 AND (expires_at IS NULL OR expires_at > $2::timestamptz)`,
           [taskId, now().toISOString()],
         )
       ).rows[0]?.data ?? null,
     list: async (authorizationKey, { limit, offset }) =>
       (
         await client.query<TaskRow>(
-          `SELECT data FROM ${ns}.tasks WHERE authorization_key = $1 AND (expires_at IS NULL OR expires_at > $2::timestamptz) ORDER BY updated_at DESC LIMIT $3 OFFSET $4`,
+          `SELECT data FROM ${at}tasks WHERE authorization_key = $1 AND (expires_at IS NULL OR expires_at > $2::timestamptz) ORDER BY updated_at DESC LIMIT $3 OFFSET $4`,
           [authorizationKey, now().toISOString(), limit, offset],
         )
       ).rows.map((row) => row.data),
@@ -110,7 +104,7 @@ export const createPostgresMcpTaskStore = ({
               new Date(task.createdAt).getTime() + task.ttlMs,
             ).toISOString();
       await client.query(
-        `INSERT INTO ${ns}.tasks (task_id, authorization_key, status, created_at, updated_at, expires_at, data) VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::jsonb) ON CONFLICT (task_id) DO NOTHING`,
+        `INSERT INTO ${at}tasks (task_id, authorization_key, status, created_at, updated_at, expires_at, data) VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, $6::timestamptz, $7::jsonb) ON CONFLICT (task_id) DO NOTHING`,
         [
           task.taskId,
           task.authorizationKey,
@@ -126,14 +120,14 @@ export const createPostgresMcpTaskStore = ({
       const updatedAt = now().toISOString();
       const data = { ...update, lastUpdatedAt: updatedAt };
       const result = await client.query<TaskRow>(
-        `UPDATE ${ns}.tasks SET status = COALESCE($2::text, status), updated_at = $3::timestamptz, data = data || $4::jsonb WHERE task_id = $1 AND status NOT IN ('cancelled','completed','failed') RETURNING data`,
+        `UPDATE ${at}tasks SET status = COALESCE($2::text, status), updated_at = $3::timestamptz, data = data || $4::jsonb WHERE task_id = $1 AND status NOT IN ('cancelled','completed','failed') RETURNING data`,
         [taskId, update.status ?? null, updatedAt, JSON.stringify(data)],
       );
       if (result.rows[0] !== undefined) return result.rows[0].data;
       return (
         (
           await client.query<TaskRow>(
-            `SELECT data FROM ${ns}.tasks WHERE task_id = $1`,
+            `SELECT data FROM ${at}tasks WHERE task_id = $1`,
             [taskId],
           )
         ).rows[0]?.data ?? null
@@ -149,17 +143,17 @@ export const createPostgresMcpSessionStore = ({
   ttlMs = 3_600_000,
 }: {
   client: McpSqlClient;
-  namespace?: string;
+  namespace?: McpTables;
   now?: () => Date;
   ttlMs?: number;
 }): McpSessionStore => {
-  const ns = namespaceOf(namespace);
+  const { at } = tablesOf(namespace);
   return {
     create: async ({ canElicit, canElicitUrl, canRenderUi }) => {
       const id = crypto.randomUUID();
       const current = now();
       await client.query(
-        `INSERT INTO ${ns}.sessions (session_id, can_elicit, can_elicit_url, created_at, last_seen_at, expires_at, can_render_ui) VALUES ($1, $2, $3, $4::timestamptz, $4::timestamptz, $5::timestamptz, $6)`,
+        `INSERT INTO ${at}sessions (session_id, can_elicit, can_elicit_url, created_at, last_seen_at, expires_at, can_render_ui) VALUES ($1, $2, $3, $4::timestamptz, $4::timestamptz, $5::timestamptz, $6)`,
         [
           id,
           canElicit,
@@ -172,7 +166,7 @@ export const createPostgresMcpSessionStore = ({
       return id;
     },
     drop: async (id) => {
-      await client.query(`DELETE FROM ${ns}.sessions WHERE session_id = $1`, [
+      await client.query(`DELETE FROM ${at}sessions WHERE session_id = $1`, [
         id,
       ]);
     },
@@ -183,7 +177,7 @@ export const createPostgresMcpSessionStore = ({
         can_elicit_url: boolean;
         can_render_ui: boolean;
       }>(
-        `UPDATE ${ns}.sessions SET last_seen_at = $2::timestamptz, expires_at = $3::timestamptz WHERE session_id = $1 AND expires_at > $2::timestamptz RETURNING can_elicit, can_elicit_url, can_render_ui`,
+        `UPDATE ${at}sessions SET last_seen_at = $2::timestamptz, expires_at = $3::timestamptz WHERE session_id = $1 AND expires_at > $2::timestamptz RETURNING can_elicit, can_elicit_url, can_render_ui`,
         [
           id,
           current.toISOString(),

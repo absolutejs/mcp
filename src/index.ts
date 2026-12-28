@@ -192,3 +192,4 @@ export {
 
 export type { McpCallIdentity } from "./types";
 export { mcpToolErrorText } from "./toolError";
+export type { McpTables } from "./tables";
