@@ -27,7 +27,9 @@
   },
   "license": "BUSL-1.1",
   "absolutejs": {
-    "manifestContract": 2
+    "manifestContract": 2,
+    "doctorContract": 1,
+    "doctorHostChecks": true
   },
   "exports": {
     ".": {
@@ -71,7 +73,8 @@
       "types": "./dist/src/health.d.ts",
       "import": "./dist/health.js",
       "default": "./dist/health.js"
-    }
+    },
+    "./diagnostics": "./diagnostics.mjs"
   },
   "publishConfig": {
     "access": "public"
@@ -99,7 +102,8 @@
     "docs/host-canaries.md",
     "UPSTREAM_ISSUES.md",
     "docs/reviews",
-    "HUBSPOT_IMPLEMENTATION.md"
+    "HUBSPOT_IMPLEMENTATION.md",
+    "diagnostics.mjs"
   ],
   "scripts": {
     "build": "bun run build:apps && rm -rf dist && bun build src/index.ts src/callContext.ts src/manifest.ts src/commerce.ts src/apps.ts src/stdio.ts src/local-auth.ts src/health.ts --outdir dist --root ./src --target=bun --external @absolutejs/reliability --external @absolutejs/agency --external '@absolutejs/agency/*' --external elysia && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
@@ -115,7 +119,7 @@
     "canary:checkout": "bun canary/checkout.ts"
   },
   "types": "./dist/src/index.d.ts",
-  "version": "0.38.1",
+  "version": "0.38.2",
   "peerDependenciesMeta": {
     "@absolutejs/health": {
       "optional": true
