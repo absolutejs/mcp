@@ -239,14 +239,24 @@ describe("SEP-2663 task extension", () => {
     );
     const task = created.result as { taskId: string; resultType: string };
     expect(task.resultType).toBe("task");
-    await Bun.sleep(10);
-    const completed = await body(
-      await dispatchMcp(
-        server,
-        { id: "user-1" },
-        ["messages:send"],
-        rpc("tasks/get", { taskId: task.taskId }),
-      ),
+    // Completion is asynchronous. Poll at the advertised interval until
+    // the task leaves its working state, with a bounded failure deadline.
+    const deadline = performance.now() + 2000;
+    let completed: Record<string, unknown>;
+    do {
+      await Bun.sleep(1);
+      completed = await body(
+        await dispatchMcp(
+          server,
+          { id: "user-1" },
+          ["messages:send"],
+          rpc("tasks/get", { taskId: task.taskId }),
+        ),
+      );
+    } while (
+      (completed.result as { status?: string } | undefined)?.status ===
+        "working" &&
+      performance.now() < deadline
     );
     expect(completed.result).toMatchObject({
       resultType: "complete",
